@@ -61,7 +61,7 @@ Text of pages you translate goes to the engine you pick. Nothing else leaves you
 ## Development
 
 `npm install && npm test` (jsdom tests against mocked services; no network needed).
-`npm run lint` checks the extension, `npm run build` writes `dist/hermeneus-<version>.zip`.
+`npm run lint` checks the extension, `npm run build` writes `dist/hermeneus-<version>.xpi` (git-ignored).
 
 ## Status
 
