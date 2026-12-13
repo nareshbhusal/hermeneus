@@ -1,0 +1,127 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Hermeneus options</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <h1>Hermeneus</h1>
+
+    <section>
+      <h2>Translation</h2>
+      <label for="lang">Default target language</label>
+      <select id="lang"><option value="">Same as the browser</option></select>
+
+      <label>Favourite languages <span class="hint">(for the favourite-language hotkeys and the popup's quick buttons)</span></label>
+      <div class="favs">
+        <select id="fav0"></select><select id="fav1"></select><select id="fav2"></select>
+      </div>
+
+      <label for="engine">Engine</label>
+      <select id="engine">
+        <option value="google">Google Translate (free, unofficial endpoint)</option>
+        <option value="bing">Microsoft Bing / Edge (free, unofficial endpoint)</option>
+        <option value="deepl">DeepL (needs your own API key)</option>
+      </select>
+
+      <label for="deepl">DeepL API key</label>
+      <input id="deepl" type="password" autocomplete="off" spellcheck="false" placeholder="xxxxxxxx-xxxx-...:fx">
+      <p class="hint">Free keys end in <code>:fx</code> and use DeepL's free endpoint; other keys use the paid one. The key is stored only in this browser and sent only to DeepL.</p>
+    </section>
+
+    <section>
+      <h2>Pages</h2>
+      <label class="row"><input type="checkbox" id="pagePrompt"> Offer to translate pages written in another language</label>
+      <label class="row"><input type="checkbox" id="followLinks"> Keep translating when I click a link to another page on the same site</label>
+    </section>
+
+    <section>
+      <h2>Selected text</h2>
+      <label for="selection">When I select text</label>
+      <select id="selection">
+        <option value="icon">Show a small button next to it</option>
+        <option value="auto">Translate it straight away</option>
+        <option value="off">Do nothing (use the right-click menu or the hotkey)</option>
+      </select>
+    </section>
+
+    <section>
+      <h2>Pointing at text</h2>
+      <p class="hint">Hold the key while the pointer is over text, an image with alt text, or something with a tooltip. The page itself is not changed.</p>
+      <label for="hoverKey">Translate what is under the pointer</label>
+      <select id="hoverKey">
+        <option value="Control">while holding Ctrl</option>
+        <option value="Alt">while holding Alt</option>
+        <option value="Shift">while holding Shift</option>
+        <option value="off">never</option>
+      </select>
+      <label for="originalKey">Show the original of translated text</label>
+      <select id="originalKey">
+        <option value="Shift">while holding Shift</option>
+        <option value="Alt">while holding Alt</option>
+        <option value="Control">while holding Ctrl</option>
+        <option value="off">never</option>
+      </select>
+    </section>
+
+    <section>
+      <h2>Site and language rules</h2>
+      <div class="rule"><h3>Always translate these sites</h3><ul id="alwaysSites"></ul><div class="add"><input type="text" id="alwaysSitesAdd" placeholder="example.com"><button type="button" data-add="alwaysSites">Add</button></div></div>
+      <div class="rule"><h3>Never offer to translate these sites</h3><ul id="neverSites"></ul><div class="add"><input type="text" id="neverSitesAdd" placeholder="example.com"><button type="button" data-add="neverSites">Add</button></div></div>
+      <div class="rule"><h3>Always translate pages written in</h3><ul id="alwaysLangs"></ul><div class="add"><select id="alwaysLangsAdd"></select><button type="button" data-add="alwaysLangs">Add</button></div></div>
+      <div class="rule"><h3>Never offer to translate pages written in</h3><ul id="neverLangs"></ul><div class="add"><select id="neverLangsAdd"></select><button type="button" data-add="neverLangs">Add</button></div></div>
+      <p class="hint">A site rule covers its subdomains too. Site rules win over language rules.</p>
+    </section>
+
+    <section>
+      <h2>Dictionary</h2>
+      <p class="hint">One entry per line, <code>word =&gt; replacement</code>. Applied to the translated text, so you can fix names or terms you always want written a certain way. Lines starting with # are ignored.</p>
+      <textarea id="dictionary" rows="5" spellcheck="false" placeholder="Kyoto University => Kyōto University"></textarea>
+    </section>
+
+    <section>
+      <h2>Keyboard shortcuts</h2>
+      <p class="hint">Type a combination such as <code>Alt+Shift+S</code> and press Enter, or leave a field empty and press Enter to remove the shortcut.</p>
+      <div id="commands"></div>
+      <p id="cmdError" class="hint err"></p>
+    </section>
+
+    <section>
+      <h2>Backup</h2>
+      <p class="hint">Settings, rules and the dictionary in one file. Your DeepL key is left out unless you tick the box.</p>
+      <label class="row"><input type="checkbox" id="withKey"> Include my DeepL key</label>
+      <button id="export" type="button">Download backup</button>
+      <button id="importBtn" type="button">Restore from a backup…</button>
+      <input id="importFile" type="file" accept="application/json,.json" hidden>
+      <p id="backupMsg" class="hint"></p>
+    </section>
+
+    <section>
+      <h2>Cache</h2>
+      <label class="row"><input type="checkbox" id="disk"> Keep translations between browser sessions</label>
+      <p id="cacheInfo" class="hint"></p>
+      <button id="clear" type="button">Clear translation cache</button>
+    </section>
+
+    <section>
+      <h2>Diagnostics</h2>
+      <p class="hint">What the translator has actually been doing since the browser started. If translations look fragmented, check "plain fallbacks" and "marker failures".</p>
+      <pre id="diag">(no data yet)</pre>
+      <button id="diagRefresh" type="button">Refresh</button>
+    </section>
+
+    <section>
+      <h2>Privacy</h2>
+      <p class="hint">The text of pages you translate is sent to the engine you chose (Google, Microsoft or DeepL). Nothing else leaves your browser, and there is no account, analytics or server of our own.</p>
+    </section>
+
+    <div id="saved" aria-live="polite"></div>
+  </main>
+  <script src="../lib/languages.js"></script>
+  <script src="../lib/settings.js"></script>
+  <script src="../lib/rules.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

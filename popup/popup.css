@@ -1,0 +1,13 @@
+:root { color-scheme: light dark; }
+body { width: 270px; margin: 0; padding: 14px; font: 13px/1.4 system-ui, sans-serif; }
+label { display: block; margin: 8px 0 4px; }
+label:first-child { margin-top: 0; }
+select, button { width: 100%; box-sizing: border-box; padding: 7px 8px; font: inherit; }
+#toggle { margin: 12px 0 8px; cursor: pointer; font-weight: 600; }
+.row { display: flex; gap: 6px; align-items: center; margin: 4px 0 10px; }
+.row input { width: auto; margin: 0; }
+#host { font-weight: 600; word-break: break-all; }
+#status { min-height: 1.4em; opacity: .75; margin-bottom: 8px; word-break: break-word; }
+.link { background: none; border: 0; padding: 0; width: auto; text-decoration: underline; cursor: pointer; opacity: .7; }
+#favs { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
+#favs button { width: auto; flex: 1 1 auto; cursor: pointer; }

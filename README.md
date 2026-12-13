@@ -1,0 +1,69 @@
+# Hermeneus
+
+A Firefox page translator that replaces TWP. It translates pages in place, one *block* at a
+time (so a sentence with a link in it is translated as a sentence), and also translates
+hover tooltips, image alt text, placeholders, aria-labels and button labels.
+
+## Install (development)
+
+1. Open `about:debugging#/runtime/this-firefox`
+2. **Load Temporary Add-on...** and pick the project's `manifest.json` (no zip needed), or a zip made by `npm run build`.
+   A zip must have `manifest.json` at its top level, not inside a folder; zipping the project folder
+   by hand gives exactly that mistake.
+
+`npm start` runs Firefox with the extension loaded and reloads it when files change.
+
+Needs Firefox 140 or newer.
+
+## Use
+
+- **Toolbar button:** language, engine, **Translate page** / **Show original**, favourite-language buttons,
+  "Always translate this site", "Never offer to translate this site".
+- **Pages in another language:** a small card in the top-right corner asks once. *More…* saves an
+  always/never rule for the site or the language. Switch it off under *Pages* in the options.
+- **Selected text:** a small button appears next to a selection (or it translates at once, or does
+  nothing: your choice). The panel has a language picker, **Copy**, and in text fields
+  **Replace selection**. The right-click menu and **Alt+Shift+S** do the same.
+- **Pointing at text:** hold **Ctrl** over text, an image with alt text, or anything with a
+  tooltip to see it translated; hold **Shift** over translated text to see the original.
+  Keys are configurable. The page is not changed.
+- **Following links:** on the same site, translation continues on the next page.
+- **Dictionary:** `word => replacement` lines applied to translated text.
+- **Hotkeys:** Alt+T toggle; Alt+Shift+S translate selection; unbound by default: translate to
+  favourite 1/2/3 (pressing the same one again shows the original), switch engine. Change any of
+  them in the options page.
+- **Backup:** download or restore all settings, rules and the dictionary as one JSON file (the
+  DeepL key is excluded unless you tick the box).
+- **Diagnostics** (options page): shows whether Google's marker format is working or the plain
+  fallback is in use, and the last error.
+
+Not included, on purpose: PDF translation, text-to-speech, Firefox for Android.
+
+## Engines
+
+| Engine | Cost | Notes |
+|---|---|---|
+| Google | free | the same endpoint Google's own web widget uses; unofficial, may change or throttle |
+| Bing / Edge | free | the endpoint Edge's built-in translator uses; unofficial |
+| DeepL | your key | official API; free keys end in `:fx` |
+
+## How it works
+
+Each block of text is sent as one string with a numbered marker around every text node
+(`<a i=0>Click </a><a i=1>here</a>`), and each translated piece is written back to the node it
+came from. If a service mangles the markers, that block is retried piece by piece. If Google's
+newer endpoint is unavailable, an older plain-text endpoint is used.
+
+## Privacy
+
+Text of pages you translate goes to the engine you pick. Nothing else leaves your browser.
+
+## Development
+
+`npm install && npm test` (jsdom tests against mocked services; no network needed).
+`npm run lint` checks the extension, `npm run build` writes `dist/hermeneus-<version>.zip`.
+
+## Status
+
+0.3.0 is tested against *simulated* Google/Bing/DeepL replies built from the services' known
+wire formats, not against the live services.

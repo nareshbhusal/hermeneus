@@ -1,0 +1,100 @@
+{
+  "manifest_version": 2,
+  "name": "Hermeneus",
+  "version": "0.3.0",
+  "description": "Translate web pages in place, including tooltips, alt text and placeholders. Google, Bing and DeepL.",
+  "icons": {
+    "48": "icons/icon.svg",
+    "96": "icons/icon.svg"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "hermeneus@local",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "websiteContent"
+        ]
+      }
+    },
+    "gecko_android": {
+      "strict_min_version": "142.0"
+    }
+  },
+  "permissions": [
+    "storage",
+    "webNavigation",
+    "contextMenus",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": [
+      "lib/textcodec.js",
+      "lib/settings.js",
+      "lib/rules.js",
+      "background/scheduler.js",
+      "background/cache.js",
+      "background/engines.js",
+      "background/translator.js",
+      "background/background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "lib/textcodec.js",
+        "lib/settings.js",
+        "lib/languages.js",
+        "content/pagetranslator.js",
+        "content/ui.js",
+        "content/selection.js",
+        "content/hover.js",
+        "content/infobar.js",
+        "content/main.js"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "toggle-translation": {
+      "suggested_key": {
+        "default": "Alt+T"
+      },
+      "description": "Translate / show original for this page"
+    },
+    "translate-selection": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "Translate the selected text"
+    },
+    "translate-favorite-1": {
+      "description": "Translate page to favourite language 1"
+    },
+    "translate-favorite-2": {
+      "description": "Translate page to favourite language 2"
+    },
+    "translate-favorite-3": {
+      "description": "Translate page to favourite language 3"
+    },
+    "swap-engine": {
+      "description": "Switch translation engine (Google, Bing, DeepL)"
+    }
+  },
+  "browser_action": {
+    "default_title": "Translate this page",
+    "default_icon": "icons/icon.svg",
+    "default_popup": "popup/popup.html"
+  },
+  "options_ui": {
+    "page": "options/options.html",
+    "open_in_tab": true
+  },
+  "web_accessible_resources": [
+    "content/ui.css"
+  ]
+}

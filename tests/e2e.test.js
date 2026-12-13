@@ -1,0 +1,482 @@
+'use strict';
+/*
+ * End to end: load the background scripts the way Firefox does (classic scripts, one shared
+ * global scope, in manifest order), load the content scripts into a jsdom page in manifest
+ * order, connect them through mock runtime messaging, and talk to a mock Google/Bing network.
+ */
+const { JSDOM } = require('jsdom');
+const vm = require('vm');
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+const { test, run } = require('./harness.js');
+
+const root = path.join(__dirname, '..');
+const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
+const manifest = JSON.parse(read('manifest.json'));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const codec = require('../lib/textcodec.js');
+
+/* ---------------------------------------------------------------- mock network */
+const KEY = 'AIzaSy' + 'k'.repeat(33);
+const net = { log: [] };
+const res = (data, status = 200) => ({ ok: status < 300, status, json: async () => data, text: async () => (typeof data === 'string' ? data : JSON.stringify(data)) });
+const tag = (to, s) => s.replace(/^(\s*)([\s\S]*?)(\s*)$/, (m, a, b, c) => `${a}[${to}]${b}${c}`);
+async function mockFetch(url, init = {}) {
+  url = String(url);
+  net.log.push({ url, body: init.body });
+  if (url.includes('/_/translate_http/')) return res(`{'x-goog-api-key':'${KEY}'}`);
+  if (url.startsWith('https://translate-pa.googleapis.com/v1/translateHtml')) {
+    const [[wires, , to]] = JSON.parse(init.body);
+    const out = wires.map((w) => {
+      const marks = [...w.matchAll(/<a i=(\d+)>([\s\S]*?)<\/a>/g)];
+      if (!marks.length) return `<pre>${codec.escapeHtml(tag(to, codec.unescapeHtml(w.replace(/^<pre>|<\/pre>$/g, ''))))}</pre>`;
+      return `<pre>${marks.map((m) => `<a i=${m[1]}>${codec.escapeHtml(tag(to, codec.unescapeHtml(m[2])))}</a>`).join('')}</pre>`;
+    });
+    return res([out, out.map(() => 'ja')]);
+  }
+  if (url.startsWith('https://edge.microsoft.com/translate/translatetext')) {
+    const to = new URL(url).searchParams.get('to');
+    return res(JSON.parse(init.body).map((w) => ({ detectedLanguage: { language: 'ja' }, translations: [{ text: w.replace(/>([^<]+)</g, (m, t) => `>${tag('bing-' + to, t)}<`) }] })));
+  }
+  throw new Error('unexpected URL ' + url);
+}
+
+/* ------------------------------------------------------------------- the world */
+async function world({ html = '<body></body>', autoHost = null, storage = {}, tabActive = false, lang = 'ja' } = {}) {
+  const navListeners = [];
+  const cmdListeners = [];
+  const menuClicks = [];
+  const menuItems = [];
+  const sent = [];
+  const store = JSON.parse(JSON.stringify(storage));
+  const bgListeners = [];
+  const contentListeners = [];
+  const badge = [];
+  const changeListeners = [];
+  const stored = {
+    get: async (k) => (k == null ? { ...store } : typeof k === 'string' ? (k in store ? { [k]: store[k] } : {}) : {}),
+    set: async (o) => {
+      const copy = JSON.parse(JSON.stringify(o));
+      Object.assign(store, copy);
+      for (const l of changeListeners) l(Object.fromEntries(Object.entries(copy).map(([k, v]) => [k, { newValue: v }])), 'local');
+      return undefined;
+    },
+    remove: async (k) => { delete store[k]; },
+  };
+  const bgBrowser = {
+    storage: { local: stored, onChanged: { addListener: (fn) => changeListeners.push(fn) } },
+    webNavigation: { onCommitted: { addListener: (fn) => navListeners.push(fn) } },
+    contextMenus: { create: (o) => menuItems.push(o), onClicked: { addListener: (fn) => menuClicks.push(fn) } },
+    tabs: {
+      onRemoved: { addListener() {} },
+      detectLanguage: async () => lang,
+      get: async () => ({ id: 1, url: 'https://ja.example/' }),
+      query: async () => [{ id: 1, url: 'https://ja.example/' }],
+      sendMessage: async (tabId, msg, opts) => { sent.push({ msg, opts }); for (const l of contentListeners) l(msg); },
+    },
+    runtime: { onMessage: { addListener: (fn) => bgListeners.push(fn) } },
+    browserAction: { setBadgeText: async (o) => badge.push(o.text), setBadgeBackgroundColor: async () => {} },
+    commands: { onCommand: { addListener: (fn) => cmdListeners.push(fn) } },
+  };
+  // background: classic scripts in one shared global scope, in manifest order, NO require/module
+  const ctx = vm.createContext({
+    browser: bgBrowser, fetch: mockFetch, setTimeout, clearTimeout, setInterval, clearInterval, console,
+    URL, URLSearchParams, AbortSignal, Date, JSON, Promise, Map, Set, WeakMap, Error, navigator: { language: 'en-US' },
+  });
+  for (const f of manifest.background.scripts) vm.runInContext(read(f), ctx, { filename: f });
+
+  const sendToBg = (msg, sender) => {
+    for (const l of bgListeners) {
+      const r = l(msg, sender);
+      if (r !== undefined) return Promise.resolve(r);
+    }
+    return Promise.resolve(undefined);
+  };
+
+  // content: jsdom page, scripts in manifest order
+  const dom = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://ja.example/' });
+  const w = dom.window;
+  w.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { Promise.resolve().then(() => this.cb([{ target: el, isIntersecting: true }])); } unobserve() {} disconnect() {} };
+  w.browser = {
+    runtime: {
+      sendMessage: (msg) => sendToBg(msg, { tab: { id: 1, url: 'https://ja.example/' } }),
+      onMessage: { addListener: (fn) => contentListeners.push(fn) },
+      getURL: (p) => 'moz-extension://test/' + p,
+    },
+    storage: { local: stored, onChanged: { addListener: (fn) => changeListeners.push(fn) } },
+  };
+  if (autoHost) await sendToBg({ type: 'setAuto', host: autoHost, enabled: true, target: 'en' });
+  if (tabActive) await sendToBg({ type: 'setTabState', tabId: 1, active: true, target: 'en' });
+  for (const f of manifest.content_scripts[0].js) w.eval(read(f));
+  return { w, contentListeners, navListeners, cmdListeners, menuClicks, menuItems, sent, doc: w.document, $: (id) => w.document.getElementById(id), sendToBg, store, badge, bgCtx: ctx };
+}
+
+/* ----------------------------------------------------------------------- tests */
+test('every background script loads together in one shared scope (no clashing top-level names)', async () => {
+  const x = await world();
+  assert.ok(x.bgCtx);
+});
+
+test('popup-style message translates the page through the real background and engine', async () => {
+  net.log = [];
+  const x = await world({ html: '<body><p id=p>ここを<a id=a href="#" title="詳細">クリック</a>してください。</p></body>' });
+  await x.sendToBg({ type: 'setTabState', tabId: 1, active: true, target: 'en' });
+  await sleep(500);
+  assert.strictEqual(x.$('p').textContent, '[en]ここを [en]クリック [en]してください。');
+  assert.strictEqual(x.$('a').getAttribute('title'), '[en]詳細');
+  assert.strictEqual(x.$('a').getAttribute('href'), '#');
+  const sentences = net.log.filter((l) => l.url.includes('translateHtml')).map((l) => JSON.parse(l.body)[0][0]).flat();
+  assert.ok(sentences.includes('<pre><a i=0>ここを</a><a i=1>クリック</a><a i=2>してください。</a></pre>'), JSON.stringify(sentences));
+  assert.deepStrictEqual(x.badge.filter(Boolean), ['✓']);
+});
+
+test('tab state is queryable and "Show original" restores the page', async () => {
+  const x = await world({ html: '<body><p id=p>元の文</p></body>' });
+  await x.sendToBg({ type: 'setTabState', tabId: 1, active: true, target: 'de' });
+  await sleep(400);
+  assert.strictEqual(x.$('p').textContent, '[de]元の文');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(await x.sendToBg({ type: 'getTabState', tabId: 1 }))), { active: true, target: 'de' });
+  await x.sendToBg({ type: 'setTabState', tabId: 1, active: false });
+  assert.strictEqual(x.$('p').textContent, '元の文');
+  assert.strictEqual((await x.sendToBg({ type: 'getTabState', tabId: 1 })).active, false);
+});
+
+test('a page that opens in an already-active tab (e.g. an iframe) starts translating by itself', async () => {
+  const x = await world({ html: '<body><p id=p>子フレーム</p></body>', tabActive: true });
+  await sleep(500);
+  assert.strictEqual(x.$('p').textContent, '[en]子フレーム');
+});
+
+test('"always translate this site": page in another language is translated on load', async () => {
+  const x = await world({ html: '<body><p id=p>自動翻訳</p></body>', autoHost: 'ja.example' });
+  await sleep(700);
+  assert.strictEqual(x.$('p').textContent, '[en]自動翻訳');
+});
+
+test('the engine chosen in settings is the one used', async () => {
+  net.log = [];
+  const x = await world({ html: '<body><p id=p>ビング</p></body>', storage: { settings: { engine: 'bing' } } });
+  await x.sendToBg({ type: 'setTabState', tabId: 1, active: true, target: 'fr' });
+  await sleep(500);
+  assert.strictEqual(x.$('p').textContent, '[bing-fr]ビング');
+  assert.ok(net.log.some((l) => l.url.startsWith('https://edge.microsoft.com')));
+  assert.ok(!net.log.some((l) => l.url.includes('translateHtml')));
+});
+
+test('cache info and clearing work', async () => {
+  const x = await world({ html: '<body><p>キャッシュ確認</p></body>' });
+  await x.sendToBg({ type: 'setTabState', tabId: 1, active: true, target: 'en' });
+  await sleep(400);
+  const info = await x.sendToBg({ type: 'cacheInfo' });
+  assert.ok(info.entries >= 1 && info.bytes > 0);
+  await x.sendToBg({ type: 'clearCache' });
+  assert.strictEqual((await x.sendToBg({ type: 'cacheInfo' })).entries, 0);
+});
+
+test('manifest is consistent: every referenced file exists and options/popup scripts are present', () => {
+  const files = [
+    ...manifest.background.scripts,
+    ...manifest.content_scripts.flatMap((c) => c.js),
+    manifest.browser_action.default_popup,
+    manifest.options_ui.page,
+    ...Object.values(manifest.icons),
+  ];
+  for (const f of files) assert.ok(fs.existsSync(path.join(root, f)), 'missing ' + f);
+  for (const page of [manifest.browser_action.default_popup, manifest.options_ui.page]) {
+    const dir = path.dirname(page);
+    const html = read(page);
+    for (const m of html.matchAll(/<script src="([^"]+)"/g)) assert.ok(fs.existsSync(path.join(root, dir, m[1])), `${page} references missing ${m[1]}`);
+  }
+});
+
+test('settings: defaults, saving merges, browser language mapping', async () => {
+  const S = require('../lib/settings.js');
+  const mem = {};
+  const storage = { get: async (k) => (k in mem ? { [k]: mem[k] } : {}), set: async (o) => Object.assign(mem, o) };
+  assert.strictEqual((await S.load(storage)).engine, 'google');
+  await S.save(storage, { engine: 'bing' });
+  await S.save(storage, { deeplKey: 'k:fx' });
+  assert.deepStrictEqual(await S.load(storage), { ...S.DEFAULTS, engine: 'bing', deeplKey: 'k:fx' });
+  assert.strictEqual(S.browserLanguage({ language: 'pt-BR' }), 'pt');
+  assert.strictEqual(S.browserLanguage({ language: 'zh-Hant-TW' }), 'zh-TW');
+  assert.strictEqual(S.browserLanguage({ language: 'zh' }), 'zh-CN');
+  assert.strictEqual(S.target({ targetLanguage: 'de' }, { language: 'en' }), 'de');
+  assert.strictEqual(S.target({ targetLanguage: '' }, { language: 'ja-JP' }), 'ja');
+});
+
+/* ------------------------------------------------------------ phase 2: rules, UI, hotkeys */
+const settle = (ms = 400) => sleep(ms);
+const nav = (x, d) => x.navListeners.forEach((l) => l({ frameId: 0, tabId: 1, transitionType: 'link', url: 'https://ja.example/next', ...d }));
+const saveSettings = (x, patch) => x.w.browser.storage.local.set({ settings: { ...require('../lib/settings.js').DEFAULTS, ...(x.store.settings || {}), ...patch } });
+
+test('rules: sites, languages, subdomains and precedence', () => {
+  const R = require('../lib/rules.js');
+  const s = { neverSites: ['bad.com'], alwaysSites: { 'ja.example': 'de' }, alwaysLangs: ['ko'], neverLangs: ['fr'], pagePrompt: true };
+  const d = (host, lang) => R.decide({ settings: s, host, lang, target: 'en' });
+  assert.deepStrictEqual(d('x.ja.example', 'ja'), { action: 'translate', target: 'de' });
+  assert.strictEqual(d('bad.com', 'ja').action, 'none');
+  assert.strictEqual(d('notbad.com', 'ja').action, 'ask'); // suffix match must respect the dot
+  assert.strictEqual(d('a.com', 'ko-KR').action, 'translate');
+  assert.strictEqual(d('a.com', 'fr').action, 'none');
+  assert.strictEqual(d('a.com', 'en-GB').action, 'none');
+  assert.strictEqual(d('a.com', 'und').action, 'none');
+  assert.strictEqual(R.decide({ settings: { ...s, pagePrompt: false }, host: 'a.com', lang: 'ja', target: 'en' }).action, 'none');
+});
+
+test('dictionary: whole words, longest first, case-insensitive, comments ignored', () => {
+  const R = require('../lib/rules.js');
+  const f = R.dictionaryApplier('# c\nart => Kunst\nKyoto University => Kyōto University\nKyoto => Kioto');
+  assert.strictEqual(f('The party art, Kyoto University and Kyoto'), 'The party Kunst, Kyōto University and Kioto');
+  assert.strictEqual(R.dictionaryApplier(''), null);
+});
+
+test('a page in another language gets the "translate this page?" card; the Translate button starts translation', async () => {
+  const x = await world({ html: '<body><p id=p>確認</p></body>' });
+  await settle();
+  const host = x.doc.querySelector('hermeneus-ui');
+  assert.ok(host, 'card host exists');
+  assert.strictEqual(host.getAttribute('translate'), 'no');
+  const card = host.shadowRoot.querySelector('.h-card');
+  assert.ok(/Japanese/.test(card.textContent) && /English/.test(card.textContent), card.textContent);
+  assert.strictEqual(x.$('p').textContent, '確認'); // nothing translated yet
+  card.querySelector('.h-primary').click();
+  await settle();
+  assert.strictEqual(x.$('p').textContent, '[en]確認');
+  assert.ok(!host.shadowRoot.querySelector('.h-card'), 'card closed');
+  assert.ok(!/h-card|Translate this page/.test(x.$('p').textContent), 'page translator leaves our own UI alone');
+});
+
+test('no card when the page is already in the target language, on a "never" site, or with the prompt switched off', async () => {
+  const same = await world({ lang: 'en' });
+  await settle();
+  assert.ok(!same.doc.querySelector('hermeneus-ui'));
+  const never = await world({ storage: { settings: { neverSites: ['ja.example'] } } });
+  await settle();
+  assert.ok(!never.doc.querySelector('hermeneus-ui'));
+  const off = await world({ storage: { settings: { pagePrompt: false } } });
+  await settle();
+  assert.ok(!off.doc.querySelector('hermeneus-ui'));
+});
+
+test('card "More…" saves a rule and, for always-rules, translates at once', async () => {
+  const x = await world({ html: '<body><p id=p>言語</p></body>' });
+  await settle();
+  const sel = x.doc.querySelector('hermeneus-ui').shadowRoot.querySelector('select');
+  sel.value = 'alwaysLang';
+  sel.dispatchEvent(new x.w.Event('change'));
+  await settle();
+  assert.deepStrictEqual(x.store.settings.alwaysLangs, ['ja']);
+  assert.strictEqual(x.$('p').textContent, '[en]言語');
+  const y = await world({ html: '<body><p id=p>言語</p></body>' });
+  await settle();
+  const s2 = y.doc.querySelector('hermeneus-ui').shadowRoot.querySelector('select');
+  s2.value = 'neverSite';
+  s2.dispatchEvent(new y.w.Event('change'));
+  await settle();
+  assert.deepStrictEqual(y.store.settings.neverSites, ['ja.example']);
+  assert.strictEqual(y.$('p').textContent, '言語');
+});
+
+test('old "autoSites" storage is migrated into the always-translate rules', async () => {
+  const x = await world({ html: '<body><p id=p>移行</p></body>', storage: { autoSites: { 'ja.example': 'fr' } } });
+  await settle(700);
+  assert.deepStrictEqual(x.store.settings.alwaysSites, { 'ja.example': 'fr' });
+  assert.strictEqual('autoSites' in x.store, false);
+  assert.strictEqual(x.$('p').textContent, '[fr]移行');
+});
+
+test('setAuto / getAuto still work and can be undone; never and always exclude each other', async () => {
+  const x = await world({});
+  await x.sendToBg({ type: 'setAuto', host: 'a.com', enabled: true, target: 'de' });
+  assert.deepStrictEqual(x.store.settings.alwaysSites, { 'a.com': 'de' });
+  assert.strictEqual((await x.sendToBg({ type: 'getAuto', host: 'sub.a.com' })).enabled, true);
+  await x.sendToBg({ type: 'rule', kind: 'neverSite', host: 'a.com', enabled: true });
+  assert.deepStrictEqual(x.store.settings.alwaysSites, {});
+  assert.deepStrictEqual(x.store.settings.neverSites, ['a.com']);
+  await x.sendToBg({ type: 'rule', kind: 'alwaysSite', host: 'a.com', enabled: true, target: 'en' });
+  assert.deepStrictEqual(x.store.settings.neverSites, []);
+});
+
+test('following a link on the same site keeps translating; another site or a typed address does not', async () => {
+  const x = await world({ html: '<body><p id=p>続き</p></body>', storage: { settings: { pagePrompt: false } } });
+  await x.sendToBg({ type: 'setTabState', tabId: 1, active: true, target: 'en' });
+  await settle();
+  nav(x, { url: 'https://ja.example/page2' });
+  assert.strictEqual((await x.sendToBg({ type: 'getTabState', tabId: 1 })).active, true);
+  nav(x, { url: 'https://other.example/', transitionType: 'link' });
+  assert.strictEqual((await x.sendToBg({ type: 'getTabState', tabId: 1 })).active, false);
+  await x.sendToBg({ type: 'setTabState', tabId: 1, active: true, target: 'en' });
+  await settle(100);
+  nav(x, { url: 'https://ja.example/x', transitionType: 'typed' });
+  assert.strictEqual((await x.sendToBg({ type: 'getTabState', tabId: 1 })).active, false);
+  await saveSettings(x, { followLinks: false });
+  await x.sendToBg({ type: 'setTabState', tabId: 1, active: true, target: 'en' });
+  await settle(100);
+  nav(x, { url: 'https://ja.example/y' });
+  assert.strictEqual((await x.sendToBg({ type: 'getTabState', tabId: 1 })).active, false);
+});
+
+test('dictionary is applied to translated page text (cache stays untouched)', async () => {
+  const x = await world({ html: '<body><p id=p>京都大学</p></body>', storage: { settings: { pagePrompt: false, dictionary: '[en]京都大学 => Kyōto University' } } });
+  await x.sendToBg({ type: 'setTabState', tabId: 1, active: true, target: 'en' });
+  await settle();
+  assert.strictEqual(x.$('p').textContent, 'Kyōto University');
+});
+
+test('selection: button appears, panel translates, Copy works; editable fields can be replaced', async () => {
+  const x = await world({ html: '<body><p id=p>選択したい文章</p><textarea id=t>こんにちは世界</textarea></body>', storage: { settings: { pagePrompt: false } } });
+  await settle();
+  const w = x.w;
+  // select the paragraph text
+  const range = x.doc.createRange();
+  range.selectNodeContents(x.$('p'));
+  range.getClientRects = () => [{ left: 10, right: 100, top: 10, bottom: 30 }];
+  w.getSelection().removeAllRanges();
+  w.getSelection().addRange(range);
+  x.doc.dispatchEvent(new w.MouseEvent('mouseup', { bubbles: true }));
+  await settle(100);
+  const ui = x.doc.querySelector('hermeneus-ui').shadowRoot;
+  const bubble = ui.querySelector('.h-bubble');
+  assert.ok(bubble, 'bubble shown');
+  bubble.click();
+  await settle();
+  assert.strictEqual(ui.querySelector('.h-body').textContent, '[en]選択したい文章');
+  assert.strictEqual(x.$('p').textContent, '選択したい文章', 'page text untouched');
+  // textarea: select all, open the panel via the message, then replace
+  const t = x.$('t');
+  t.focus();
+  t.setSelectionRange(0, t.value.length);
+  w.getSelection().removeAllRanges();
+  x.contentListeners.forEach((l) => l({ type: 'translateSelection' }));
+  await settle();
+  const replace = [...ui.querySelectorAll('.h-btn')].find((b) => /Replace/.test(b.textContent));
+  assert.ok(replace, 'replace offered in a text field');
+  replace.click();
+  assert.strictEqual(t.value, '[en]こんにちは世界');
+});
+
+test('selection mode "off" shows nothing; "auto" opens the panel directly', async () => {
+  const mk = async (mode) => {
+    const x = await world({ html: '<body><p id=p>自動表示</p></body>', storage: { settings: { pagePrompt: false, selection: mode } } });
+    await settle(100);
+    const range = x.doc.createRange();
+    range.selectNodeContents(x.$('p'));
+    range.getClientRects = () => [{ left: 10, right: 100, top: 10, bottom: 30 }];
+    x.w.getSelection().addRange(range);
+    x.doc.dispatchEvent(new x.w.MouseEvent('mouseup', { bubbles: true }));
+    await settle(300);
+    return x.doc.querySelector('hermeneus-ui');
+  };
+  assert.strictEqual(await mk('off'), null);
+  const auto = await mk('auto');
+  assert.ok(auto.shadowRoot.querySelector('.h-panel'));
+  assert.strictEqual(auto.shadowRoot.querySelector('.h-body').textContent, '[en]自動表示');
+});
+
+test('hover: holding the key over text translates it; over translated text, the other key shows the original', async () => {
+  const x = await world({ html: '<body><p id=p>ホバー文</p><img id=i alt="画像の説明" src="data:,"></body>', storage: { settings: { pagePrompt: false } } });
+  await settle(100);
+  const w = x.w;
+  let under = x.$('p');
+  x.doc.elementFromPoint = () => under;
+  x.doc.caretPositionFromPoint = () => ({ offsetNode: under.firstChild, offset: 0 });
+  x.doc.dispatchEvent(new w.MouseEvent('mousemove', { clientX: 20, clientY: 20, bubbles: true }));
+  x.doc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Control', ctrlKey: true, bubbles: true }));
+  await settle();
+  const ui = x.doc.querySelector('hermeneus-ui').shadowRoot;
+  assert.ok(/\[en\]ホバー文/.test(ui.querySelector('.h-tip').textContent), ui.querySelector('.h-tip').textContent);
+  assert.strictEqual(x.$('p').textContent, 'ホバー文');
+  // alt text
+  x.doc.dispatchEvent(new w.KeyboardEvent('keyup', { key: 'Control', bubbles: true }));
+  under = x.$('i');
+  x.doc.caretPositionFromPoint = () => null;
+  x.doc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Control', ctrlKey: true, bubbles: true }));
+  await settle();
+  assert.ok(/\[en\]画像の説明/.test(ui.querySelector('.h-tip').textContent), ui.querySelector('.h-tip').textContent);
+  // translate the page, then Shift shows the original
+  x.doc.dispatchEvent(new w.KeyboardEvent('keyup', { key: 'Control', bubbles: true }));
+  await x.sendToBg({ type: 'setTabState', tabId: 1, active: true, target: 'en' });
+  await settle();
+  assert.strictEqual(x.$('p').textContent, '[en]ホバー文');
+  under = x.$('p');
+  x.doc.caretPositionFromPoint = () => ({ offsetNode: under.firstChild, offset: 0 });
+  x.doc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Shift', shiftKey: true, bubbles: true }));
+  await settle(100);
+  const tip = ui.querySelector('.h-tip');
+  assert.ok(tip && /Original/.test(tip.textContent) && /ホバー文/.test(tip.textContent) && !/\[en\]/.test(tip.textContent), tip && tip.textContent);
+});
+
+test('hover: a modifier pressed as part of a shortcut (Ctrl+Shift) does nothing', async () => {
+  const x = await world({ html: '<body><p id=p>無反応2</p></body>', storage: { settings: { pagePrompt: false } } });
+  await settle(100);
+  x.doc.elementFromPoint = () => x.$('p');
+  x.doc.caretPositionFromPoint = () => ({ offsetNode: x.$('p').firstChild, offset: 0 });
+  x.doc.dispatchEvent(new x.w.MouseEvent('mousemove', { clientX: 5, clientY: 5, bubbles: true }));
+  x.doc.dispatchEvent(new x.w.KeyboardEvent('keydown', { key: 'Control', shiftKey: true, ctrlKey: true, bubbles: true }));
+  await settle(200);
+  assert.strictEqual(x.doc.querySelector('hermeneus-ui'), null);
+});
+
+test('hover: keys set to "off" do nothing', async () => {
+  const x = await world({ html: '<body><p id=p>無反応</p></body>', storage: { settings: { pagePrompt: false, hoverKey: 'off', originalKey: 'off' } } });
+  await settle(100);
+  x.doc.elementFromPoint = () => x.$('p');
+  x.doc.caretPositionFromPoint = () => ({ offsetNode: x.$('p').firstChild, offset: 0 });
+  x.doc.dispatchEvent(new x.w.MouseEvent('mousemove', { clientX: 5, clientY: 5, bubbles: true }));
+  x.doc.dispatchEvent(new x.w.KeyboardEvent('keydown', { key: 'Control', ctrlKey: true, bubbles: true }));
+  await settle(200);
+  assert.strictEqual(x.doc.querySelector('hermeneus-ui'), null);
+});
+
+test('hotkeys: toggle, favourite language, swap engine, translate selection; context menu entries', async () => {
+  const x = await world({ html: '<body><p id=p>ホットキー</p></body>', storage: { settings: { pagePrompt: false, favorites: ['de', 'fr'], deeplKey: 'k:fx' } } });
+  await settle(100);
+  const cmd = (name) => Promise.all(x.cmdListeners.map((l) => l(name)));
+  await cmd('translate-favorite-1');
+  await settle();
+  assert.strictEqual(x.$('p').textContent, '[de]ホットキー');
+  await cmd('translate-favorite-2'); // another language: re-translate, not toggle off
+  await settle();
+  assert.strictEqual(x.$('p').textContent, '[fr]ホットキー');
+  await cmd('translate-favorite-2'); // same language again: back to the original
+  assert.strictEqual(x.$('p').textContent, 'ホットキー');
+  await cmd('translate-favorite-3'); // no third favourite: nothing happens
+  assert.strictEqual(x.$('p').textContent, 'ホットキー');
+  await cmd('toggle-translation');
+  await settle();
+  assert.strictEqual(x.$('p').textContent, '[en]ホットキー');
+  await cmd('swap-engine');
+  assert.strictEqual(x.store.settings.engine, 'bing');
+  await cmd('swap-engine');
+  assert.strictEqual(x.store.settings.engine, 'deepl');
+  await cmd('swap-engine');
+  assert.strictEqual(x.store.settings.engine, 'google');
+  x.sent.length = 0;
+  await cmd('translate-selection');
+  assert.ok(x.sent.some((s) => s.msg.type === 'translateSelection'));
+  assert.deepStrictEqual(x.menuItems.map((m) => m.id), ['h-selection', 'h-page']);
+  x.sent.length = 0;
+  await x.menuClicks[0]({ menuItemId: 'h-selection', selectionText: 'abc', frameId: 3 }, { id: 1 });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(x.sent[0])), { msg: { type: 'translateSelection', text: 'abc' }, opts: { frameId: 3 } });
+});
+
+test('backup: settings round-trip through the options page sanitiser; unknown or mistyped keys are dropped', () => {
+  // options.js is a page script; evaluate just its pure helper in a fresh context
+  const src = read('options/options.js');
+  const fn = src.slice(src.indexOf('function sanitizeBackup'), src.indexOf('async function importBackup'));
+  const ctx = vm.createContext({ HSettings: require('../lib/settings.js') });
+  vm.runInContext(fn, ctx);
+  const clean = ctx.sanitizeBackup({ hermeneus: 1, settings: { engine: 'bing', favorites: ['de', 3], neverSites: ['a.com'], alwaysSites: { 'b.com': 'de' }, evil: 1, diskCache: 'yes', selection: 'auto' } });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(clean)), { engine: 'bing', neverSites: ['a.com'], alwaysSites: { 'b.com': 'de' }, selection: 'auto' });
+  assert.strictEqual(ctx.sanitizeBackup({ settings: {} }), null);
+});
+
+test('manifest: web-accessible stylesheet exists, commands and permissions declared', () => {
+  assert.ok(manifest.web_accessible_resources.every((f) => fs.existsSync(path.join(root, f))));
+  assert.ok(manifest.permissions.includes('contextMenus'));
+  for (const c of ['toggle-translation', 'translate-selection', 'translate-favorite-1', 'swap-engine']) assert.ok(manifest.commands[c], c);
+});
+
+
+run();

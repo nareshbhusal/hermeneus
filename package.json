@@ -1,0 +1,15 @@
+{
+  "name": "hermeneus",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Hermeneus - Firefox page translator",
+  "scripts": {
+    "test": "node tests/codec.test.js && node tests/engines.test.js && node tests/content.test.js && node tests/e2e.test.js",
+    "lint": "npx web-ext lint",
+    "build": "npx web-ext build",
+    "start": "npx web-ext run"
+  },
+  "devDependencies": {
+    "jsdom": "^26.0.0"
+  }
+}

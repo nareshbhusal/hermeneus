@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <label for="lang">Translate into</label>
+  <select id="lang"></select>
+
+  <label for="engine">Engine</label>
+  <select id="engine">
+    <option value="google">Google Translate</option>
+    <option value="bing">Microsoft Bing (Edge)</option>
+    <option value="deepl">DeepL (your API key)</option>
+  </select>
+
+  <button id="toggle" type="button">Translate page</button>
+  <div id="favs"></div>
+
+  <label class="row"><input type="checkbox" id="auto"> Always translate <span id="host"></span></label>
+  <label class="row"><input type="checkbox" id="never"> Never offer to translate <span id="host2"></span></label>
+
+  <div id="status" aria-live="polite"></div>
+  <div class="links">
+    <button id="options" type="button" class="link">Options</button>
+  </div>
+
+  <script src="../lib/languages.js"></script>
+  <script src="../lib/settings.js"></script>
+  <script src="../lib/rules.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

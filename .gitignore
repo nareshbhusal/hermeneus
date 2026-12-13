@@ -1,0 +1,18 @@
+# dependencies and build output
+node_modules/
+dist/
+web-ext-artifacts/
+*.zip
+*.xpi
+
+# editor / OS noise
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# logs and local env
+npm-debug.log*
+*.log
+.env
