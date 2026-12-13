@@ -67,3 +67,7 @@ Text of pages you translate goes to the engine you pick. Nothing else leaves you
 
 0.3.0 is tested against *simulated* Google/Bing/DeepL replies built from the services' known
 wire formats, not against the live services.
+
+## Credits
+
+Written by Claude Sonnet 5.5 (Anthropic).
