@@ -39,6 +39,8 @@ async function detectLocal(text) {
 
 const translator = _deps.createTranslator({
   detect: detectLocal,
+  baseLang: _deps.rules.base,
+  allowed: _deps.rules.allowed,
   engines: _deps.engines.ENGINES,
   scheduler,
   cache,
@@ -202,7 +204,16 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     case 'translate':
       return ready
         .then(getSettings)
-        .then((s) => translator.translateUnits({ units: msg.units, from: msg.from || 'auto', to: msg.to, engine: msg.engine || s.engine }))
+        .then((s) =>
+          translator.translateUnits({
+            units: msg.units,
+            from: msg.from || 'auto',
+            to: msg.to,
+            engine: msg.engine || s.engine,
+            // The language filter is for pages being translated, not for text the user picked on purpose.
+            filter: msg.page ? _deps.rules.filterFor(settingsNow, hostOf((sender && sender.url) || tabUrl)) : null,
+          })
+        )
         .then((r) => ({ ...r, results: personalise(r.results) }));
     case 'detectLanguage':
       return tabId == null ? Promise.resolve('und') : browser.tabs.detectLanguage(tabId).catch(() => 'und');

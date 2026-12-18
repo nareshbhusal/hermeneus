@@ -498,10 +498,104 @@ test('backup: settings round-trip through the options page sanitiser; unknown or
   assert.strictEqual(ctx.sanitizeBackup({ settings: {} }), null);
 });
 
-test('manifest: web-accessible stylesheet exists, commands and permissions declared', () => {
+test('manifest: web-accessible stylesheet and content css exist, commands and permissions declared', () => {
+  assert.ok(manifest.content_scripts[0].css.every((f) => fs.existsSync(path.join(root, f))));
   assert.ok(manifest.web_accessible_resources.every((f) => fs.existsSync(path.join(root, f))));
   assert.ok(manifest.permissions.includes('contextMenus'));
   for (const c of ['toggle-translation', 'translate-selection', 'translate-favorite-1', 'swap-engine']) assert.ok(manifest.commands[c], c);
+});
+
+
+/* -------------------------------------------- language filters and the translated-from mark */
+const onSite = (extra = {}) => ({ settings: { pagePrompt: false, alwaysSites: { 'ja.example': '' }, ...extra } });
+const sentToGoogle = () => net.log.filter((l) => l.url.includes('translateHtml')).map((l) => l.body).join(' ');
+
+test('filters: filterFor and allowed (modes, site override, aliases, empty "only" list)', () => {
+  const R = require('../lib/rules.js');
+  const s = { langFilter: { mode: 'exclude', langs: ['es', 'iw'], sites: { 'youtube.com': { mode: 'only', langs: ['ja', 'ko'] }, 'x.com': { mode: 'off' } } } };
+  const g = R.filterFor(s, 'a.com');
+  assert.deepStrictEqual(g, { mode: 'exclude', langs: ['es', 'he'] });
+  assert.strictEqual(R.allowed(g, 'es-MX'), false);
+  assert.strictEqual(R.allowed(g, 'he'), false); // Google says "iw" for Hebrew
+  assert.strictEqual(R.allowed(g, 'ja'), true);
+  const y = R.filterFor(s, 'www.youtube.com');
+  assert.strictEqual(R.allowed(y, 'ja'), true);
+  assert.strictEqual(R.allowed(y, 'es'), false);
+  assert.strictEqual(R.filterFor(s, 'x.com'), null); // site "off" overrides the global filter
+  assert.strictEqual(R.filterFor({ langFilter: { mode: 'only', langs: [] } }, 'a.com'), null);
+  assert.strictEqual(R.allowed(g, null), true); // unknown language is never blocked
+  assert.strictEqual(R.allowed(null, 'ja'), true);
+  assert.strictEqual(R.filterFor({}, 'a.com'), null);
+});
+
+test('filter "exclude": confidently recognised text in that language is left alone and never sent', async () => {
+  net.log = [];
+  const x = await world({ html: '<body><p id=p>日本語の文</p></body>', storage: onSite({ langFilter: { mode: 'exclude', langs: ['ja'], sites: {} } }) });
+  await settle(700);
+  assert.strictEqual(x.$('p').textContent, '日本語の文');
+  assert.ok(!sentToGoogle().includes('日本語の文'));
+  assert.strictEqual((await x.sendToBg({ type: 'diagnostics' })).skippedByFilter, 1);
+});
+
+test('filter "only": other languages are left alone, listed ones are translated', async () => {
+  const no = await world({ html: '<body><p id=p>日本語の文</p></body>', storage: onSite({ langFilter: { mode: 'only', langs: ['ko'], sites: {} } }) });
+  await settle(700);
+  assert.strictEqual(no.$('p').textContent, '日本語の文');
+  const yes = await world({ html: '<body><p id=p>日本語の文</p></body>', storage: onSite({ langFilter: { mode: 'only', langs: ['ja'], sites: {} } }) });
+  await settle(700);
+  assert.strictEqual(yes.$('p').textContent, '[en]日本語の文');
+});
+
+test('filter: the engine\'s own language guess applies when local detection was unsure (short text)', async () => {
+  net.log = [];
+  const x = await world({ html: '<body><p id=p>Hola</p></body>', storage: onSite({ langFilter: { mode: 'exclude', langs: ['ja'], sites: {} } }) });
+  await settle(700);
+  // the mock engine reports every text as Japanese, so the filter discards the result
+  assert.ok(sentToGoogle().includes('Hola'), 'short text goes to the engine');
+  assert.strictEqual(x.$('p').textContent, 'Hola');
+});
+
+test('filter: a per-site entry replaces the global one; "off" on a site translates everything there', async () => {
+  const x = await world({ html: '<body><p id=p>日本語の文</p></body>', storage: onSite({ langFilter: { mode: 'exclude', langs: ['ja'], sites: { 'ja.example': { mode: 'off', langs: [] } } } }) });
+  await settle(700);
+  assert.strictEqual(x.$('p').textContent, '[en]日本語の文');
+  const y = await world({ html: '<body><p id=p>日本語の文</p></body>', storage: onSite({ langFilter: { mode: 'off', langs: [], sites: { 'ja.example': { mode: 'exclude', langs: ['ja'] } } } }) });
+  await settle(700);
+  assert.strictEqual(y.$('p').textContent, '日本語の文');
+});
+
+test('filter does not apply to text the user translates on purpose (selection, hover)', async () => {
+  const x = await world({ storage: onSite({ langFilter: { mode: 'exclude', langs: ['ja'], sites: {} } }) });
+  const r = await x.sendToBg({ type: 'translate', units: [['日本語の文']], to: 'en' });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(r.results)), [['[en]日本語の文']]);
+});
+
+test('mark: "all" puts the source language on translated blocks, Show original removes it, unchanged text gets none', async () => {
+  const x = await world({ html: '<body><p id=p>日本語の文</p><p id=e>This sentence is already in English.</p></body>', storage: onSite({ sourceBadge: 'all' }) });
+  await settle(700);
+  assert.strictEqual(x.$('p').getAttribute('data-hermeneus-from'), 'JA');
+  assert.strictEqual(x.$('p').textContent, '[en]日本語の文'); // text itself is not touched
+  assert.strictEqual(x.$('e').hasAttribute('data-hermeneus-from'), false);
+  await x.sendToBg({ type: 'setTabState', tabId: 1, active: false });
+  assert.strictEqual(x.$('p').hasAttribute('data-hermeneus-from'), false);
+});
+
+test('mark: default is YouTube only; "off" never marks', async () => {
+  const dflt = await world({ html: '<body><p id=p>日本語の文</p></body>', storage: onSite({}) });
+  await settle(700);
+  assert.strictEqual(dflt.$('p').hasAttribute('data-hermeneus-from'), false); // ja.example is not YouTube
+  const off = await world({ html: '<body><p id=p>日本語の文</p></body>', storage: onSite({ sourceBadge: 'off' }) });
+  await settle(700);
+  assert.strictEqual(off.$('p').hasAttribute('data-hermeneus-from'), false);
+});
+
+test('mark: where a pill would become a flex/box item, a text prefix is used and Show original restores the text', async () => {
+  const x = await world({ html: '<body><div id=p style="display:flex">日本語の文</div></body>', storage: onSite({ sourceBadge: 'all' }) });
+  await settle(700);
+  assert.strictEqual(x.$('p').hasAttribute('data-hermeneus-from'), false);
+  assert.strictEqual(x.$('p').textContent, 'JA \u00b7 [en]日本語の文');
+  await x.sendToBg({ type: 'setTabState', tabId: 1, active: false });
+  assert.strictEqual(x.$('p').textContent, '日本語の文');
 });
 
 

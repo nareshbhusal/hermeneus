@@ -37,6 +37,7 @@ async function refreshDiag() {
     `marker failures:      ${d.parseFailures}  (blocks retried piece by piece: ${d.singleRetries})`,
     `plain fallbacks:      ${d.plainFallbacks}`,
     `skipped (already in your language): ${d.skippedSameLanguage}`,
+    `skipped by your language filter: ${d.skippedByFilter}`,
     `last error:           ${d.lastError || '-'}`,
   ].join('\n');
 }
@@ -129,6 +130,115 @@ async function addRule(kind) {
   renderList(twin);
 }
 
+/* -------------------------------------------------------- language filter */
+
+const FILTER_MODES = [
+  ['off', 'Translate every language'],
+  ['exclude', "Don't translate these languages"],
+  ['only', 'Only translate these languages'],
+];
+
+const langName = (code) => ((HLanguages.LANGUAGES.find(([c]) => HRules.base(c) === code) || [code, code])[1]).replace(/\s*\(.*\)$/, '');
+
+/** One editor: a mode select, the chosen languages as removable tags, and an "add language" picker. */
+function filterEditor(box, value, onChange) {
+  box.textContent = '';
+  const mode = document.createElement('select');
+  for (const [v, label] of FILTER_MODES) {
+    const o = document.createElement('option');
+    o.value = v;
+    o.textContent = label;
+    mode.appendChild(o);
+  }
+  mode.value = value.mode || 'off';
+  mode.addEventListener('change', () => onChange({ ...value, mode: mode.value }));
+  box.appendChild(mode);
+  if (mode.value === 'off') return;
+
+  const tags = document.createElement('ul');
+  tags.className = 'tags';
+  for (const code of value.langs || []) {
+    const li = document.createElement('li');
+    li.append(langName(code) + ' (' + code + ')');
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.textContent = '×';
+    x.title = 'Remove';
+    x.addEventListener('click', () => onChange({ ...value, langs: value.langs.filter((c) => c !== code) }));
+    li.appendChild(x);
+    tags.appendChild(li);
+  }
+  box.appendChild(tags);
+  if (mode.value === 'only' && !(value.langs || []).length) {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.textContent = 'Add at least one language, or everything is translated.';
+    box.appendChild(p);
+  }
+  const add = document.createElement('div');
+  add.className = 'add';
+  const pick = document.createElement('select');
+  fillLanguages(pick);
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = 'Add language';
+  btn.addEventListener('click', () => {
+    const code = HRules.base(pick.value);
+    onChange({ ...value, langs: HRules.addUnique(value.langs, code) });
+  });
+  add.append(pick, btn);
+  box.appendChild(add);
+}
+
+function renderFilters() {
+  const f = settings.langFilter || { mode: 'off', langs: [], sites: {} };
+  const save = async (next) => {
+    await persist({ langFilter: next });
+    renderFilters();
+  };
+  filterEditor($('filterGlobal'), { mode: f.mode, langs: f.langs }, (v) => save({ ...f, mode: v.mode, langs: v.langs }));
+
+  const ul = $('filterSites');
+  ul.textContent = '';
+  const hosts = Object.keys(f.sites || {});
+  if (!hosts.length) {
+    const li = document.createElement('li');
+    li.className = 'empty';
+    li.textContent = 'none';
+    ul.appendChild(li);
+  }
+  for (const host of hosts) {
+    const li = document.createElement('li');
+    li.className = 'siteFilter';
+    const head = document.createElement('div');
+    head.className = 'head';
+    const name = document.createElement('span');
+    name.textContent = host;
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.textContent = 'Remove';
+    rm.addEventListener('click', () => {
+      const sites = { ...f.sites };
+      delete sites[host];
+      save({ ...f, sites });
+    });
+    head.append(name, rm);
+    const body = document.createElement('div');
+    body.className = 'filter';
+    li.append(head, body);
+    ul.appendChild(li);
+    filterEditor(body, f.sites[host], (v) => save({ ...f, sites: { ...f.sites, [host]: { mode: v.mode, langs: v.langs || [] } } }));
+  }
+}
+
+function addFilterSite() {
+  const host = cleanHost($('filterSiteAdd').value);
+  if (!host) return;
+  const f = settings.langFilter || { mode: 'off', langs: [], sites: {} };
+  $('filterSiteAdd').value = '';
+  persist({ langFilter: { ...f, sites: { ...(f.sites || {}), [host]: { mode: 'exclude', langs: [] } } } }).then(renderFilters);
+}
+
 /* --------------------------------------------------------------- hotkeys */
 
 async function renderCommands() {
@@ -216,7 +326,7 @@ async function importBackup(file) {
 
 /* ------------------------------------------------------------------ init */
 
-const SIMPLE = ['lang:targetLanguage', 'engine', 'selection', 'hoverKey', 'originalKey'];
+const SIMPLE = ['lang:targetLanguage', 'engine', 'selection', 'hoverKey', 'originalKey', 'sourceBadge'];
 
 async function load() {
   settings = await HSettings.load(browser.storage.local);
@@ -229,6 +339,8 @@ async function load() {
   $('selection').value = settings.selection;
   $('hoverKey').value = settings.hoverKey;
   $('originalKey').value = settings.originalKey;
+  $('sourceBadge').value = settings.sourceBadge;
+  renderFilters();
   $('dictionary').value = settings.dictionary;
   for (let i = 0; i < 3; i++) $('fav' + i).value = (settings.favorites || [])[i] || '';
   for (const k of Object.keys(LIST_KINDS)) renderList(k);
@@ -266,6 +378,10 @@ async function init() {
       if (e.key === 'Enter') addRule(k);
     });
   }
+  $('filterSiteBtn').addEventListener('click', addFilterSite);
+  $('filterSiteAdd').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') addFilterSite();
+  });
   $('export').addEventListener('click', exportBackup);
   $('importBtn').addEventListener('click', () => $('importFile').click());
   $('importFile').addEventListener('change', () => {

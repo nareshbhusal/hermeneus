@@ -38,6 +38,17 @@
     </section>
 
     <section>
+      <h2>Translated-from mark</h2>
+      <label for="sourceBadge">Mark translated blocks with the language they came from</label>
+      <select id="sourceBadge">
+        <option value="youtube">On YouTube only</option>
+        <option value="all">On every site</option>
+        <option value="off">Never</option>
+      </select>
+      <p class="hint">A small pill such as <code>JA</code> in front of the translated text (a video title, for example). Text that is not changed gets no mark.</p>
+    </section>
+
+    <section>
       <h2>Selected text</h2>
       <label for="selection">When I select text</label>
       <select id="selection">
@@ -73,6 +84,16 @@
       <div class="rule"><h3>Always translate pages written in</h3><ul id="alwaysLangs"></ul><div class="add"><select id="alwaysLangsAdd"></select><button type="button" data-add="alwaysLangs">Add</button></div></div>
       <div class="rule"><h3>Never offer to translate pages written in</h3><ul id="neverLangs"></ul><div class="add"><select id="neverLangsAdd"></select><button type="button" data-add="neverLangs">Add</button></div></div>
       <p class="hint">A site rule covers its subdomains too. Site rules win over language rules, and an "always translate" site is translated even if the page looks like it is already in your language (handy for sites that mix languages; text already in your language is not sent anywhere).</p>
+    </section>
+
+    <section>
+      <h2>Which languages to translate</h2>
+      <p class="hint">Inside a page being translated, choose which source languages are translated. Text in an excluded language is left as it is, and when it can be recognised locally it is not sent anywhere. This does not apply to text you select or point at yourself.</p>
+      <h3>Everywhere</h3>
+      <div id="filterGlobal" class="filter"></div>
+      <h3>Per-site settings <span class="hint">(replace the setting above on that site and its subdomains)</span></h3>
+      <ul id="filterSites"></ul>
+      <div class="add"><input type="text" id="filterSiteAdd" placeholder="youtube.com"><button type="button" id="filterSiteBtn">Add site</button></div>
     </section>
 
     <section>

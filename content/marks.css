@@ -1,0 +1,14 @@
+/* Hermeneus - the small "translated from" pill. Only appears on elements the extension has marked. */
+[data-hermeneus-from]::before {
+  content: attr(data-hermeneus-from);
+  display: inline-block;
+  font: 600 0.62em/1.5 system-ui, sans-serif;
+  letter-spacing: 0.04em;
+  padding: 0 0.4em;
+  margin-right: 0.45em;
+  border: 1px solid currentColor;
+  border-radius: 0.35em;
+  opacity: 0.6;
+  vertical-align: 0.12em;
+  white-space: nowrap;
+}

@@ -28,3 +28,11 @@ li button { margin: 0; padding: 1px 8px; }
 .cmd button { margin: 0; }
 .err { color: #c0392b; opacity: 1; }
 button + button { margin-left: 6px; }
+
+.filter { margin: 4px 0 10px; }
+.filter select, .filter .add { margin-top: 4px; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; padding: 0; list-style: none; }
+.tags li { display: inline-flex; gap: 4px; padding: 1px 4px 1px 8px; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); border-radius: 12px; }
+.tags li button { margin: 0; padding: 0 5px; border: 0; background: none; }
+.siteFilter { border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: 8px; padding: 8px 10px; margin: 6px 0; display: block; }
+.siteFilter .head { display: flex; justify-content: space-between; font-weight: 600; word-break: break-all; }

@@ -28,6 +28,15 @@ Needs Firefox 140 or newer.
 - **Pointing at text:** hold **Ctrl** over text, an image with alt text, or anything with a
   tooltip to see it translated; hold **Shift** over translated text to see the original.
   Keys are configurable. The page is not changed.
+- **Translated-from mark:** a small pill such as `JA` in front of a translated block, so in a mixed feed
+  you can see which titles were translated and from what. On YouTube by default; choose every
+  site or never in the options. Where a pill would break the layout (line-clamped titles often use
+  such layouts), a short `JA · ` prefix is written into the text instead.
+- **Which languages to translate:** under *Which languages to translate*, either exclude languages
+  ("don't translate Spanish") or list the only ones to translate. It can be set everywhere, and
+  per site (a site entry replaces the global one). Text the local detector recognises is never
+  sent; short or unsure text is sent, and the engine's own language guess is applied to the
+  result. It applies to pages being translated, not to text you select or point at yourself.
 - **Following links:** on the same site, translation continues on the next page.
 - **Dictionary:** `word => replacement` lines applied to translated text.
 - **Hotkeys:** Alt+T toggle; Alt+Shift+S translate selection; unbound by default: translate to

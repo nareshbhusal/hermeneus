@@ -17,11 +17,12 @@ function createTranslator(deps) {
   const { engines, scheduler, cache, getSettings, codec, splitLong } = deps;
   // Optional local language detection: detect(text) -> language code, or null when unsure.
   const detect = deps.detect || null;
-  const baseLang = (l) => String(l || '').split('-')[0].toLowerCase();
+  const baseLang = deps.baseLang || ((l) => String(l || '').split('-')[0].toLowerCase());
+  const isAllowed = deps.allowed || (() => true);
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const MAX_ATTEMPTS = 3;
   // What actually happened, so problems with a live service are visible instead of silent.
-  const diag = { batches: 0, markerBatches: 0, plainFallbacks: 0, parseFailures: 0, singleRetries: 0, skippedSameLanguage: 0, lastPath: '', lastError: '' };
+  const diag = { batches: 0, markerBatches: 0, plainFallbacks: 0, parseFailures: 0, singleRetries: 0, skippedSameLanguage: 0, skippedByFilter: 0, lastPath: '', lastError: '' };
   const SPLIT_AT = 3000; // a single segment longer than this is split on sentences
 
   async function withRetry(fn) {
@@ -171,8 +172,11 @@ function createTranslator(deps) {
     });
 
     let todo = [...items.values()].filter((it) => !it.result);
-    // Text that is already in the target language is not worth a network round trip. The check is
-    // local and only trusts a confident answer; anything unsure still goes to the engine.
+    // Text that needs no translation is not worth a network round trip: it is already in the target
+    // language, or the user's language filter excludes it. The check is local and only trusts a
+    // confident answer; anything unsure still goes to the engine (the filter is applied again to
+    // the engine's own language guess below).
+    const filter = req.filter || null;
     if (detect && from === 'auto' && todo.length) {
       const wanted = baseLang(to);
       await Promise.all(
@@ -183,11 +187,17 @@ function createTranslator(deps) {
           } catch (_) {
             /* detection is optional */
           }
-          if (lang && baseLang(lang) === wanted) {
+          if (!lang) return;
+          if (baseLang(lang) === wanted) {
             it.result = it.segs.slice();
             it.lang = lang;
             it.skipped = true;
             diag.skippedSameLanguage++;
+          } else if (!isAllowed(filter, lang)) {
+            it.result = it.segs.slice();
+            it.lang = lang;
+            it.skipped = true;
+            diag.skippedByFilter++;
           }
         })
       );
@@ -216,6 +226,13 @@ function createTranslator(deps) {
           retryAt = e.retryAt || 0;
           permanent = !!e.permanent;
         }
+        return;
+      }
+      // The engine's own language guess can still exclude a block it was sent (cache keeps the true translation).
+      if (filter && p.parts.some((it) => it.lang && !isAllowed(filter, it.lang))) {
+        if (p.parts.some((it) => !it.skipped)) diag.skippedByFilter++;
+        results.push(units[idx].map(codec.wireSegment));
+        langs.push(p.parts[0].lang);
         return;
       }
       results.push(p.split ? [p.parts.map((it) => it.result[0]).join(joiner)] : p.parts[0].result.slice());

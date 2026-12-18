@@ -264,7 +264,7 @@
     if (!fresh) return;
     // Items already translated take part again with their original text, so the whole
     // sentence is re-translated consistently.
-    const unit = { items, anchor: nodes[0].node.parentElement, state: 'idle', tries: 0 };
+    const unit = { items, anchor: nodes[0].node.parentElement, block, state: 'idle', tries: 0 };
     items.forEach((it) => {
       it.unit = unit;
     });
@@ -448,13 +448,14 @@
     const myGen = gen;
     inflight += batch.length;
     browser.runtime
-      .sendMessage({ type: 'translate', units: batch.map((u) => u.items.map((it) => it.wire)), to: target, from: 'auto' })
+      .sendMessage({ type: 'translate', units: batch.map((u) => u.items.map((it) => it.wire)), to: target, from: 'auto', page: true })
       .then(
         (res) => {
           if (myGen !== gen) return;
           const results = (res && res.results) || [];
+          const langs = (res && res.langs) || [];
           batch.forEach((unit, i) => {
-            if (Array.isArray(results[i])) applyUnit(unit, results[i]);
+            if (Array.isArray(results[i])) applyUnit(unit, results[i], langs[i]);
             else retryUnit(unit, res || {});
           });
         },
@@ -468,12 +469,48 @@
       });
   }
 
-  function applyUnit(unit, segs) {
+  /* ------------------------------------------------- "translated from" mark */
+
+  const MARK = 'data-hermeneus-from';
+  const VIDEO_SITE = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be)$/i;
+  const marked = new Set(); // elements carrying the mark, so Show original can clear them
+  const langBase = (l) => String(l || '').split('-')[0].toLowerCase();
+
+  function wantsMark(host) {
+    const mode = (HC.settings && HC.settings.sourceBadge) || 'youtube';
+    return mode === 'all' || (mode === 'youtube' && VIDEO_SITE.test(host || ''));
+  }
+
+  /**
+   * Tell the reader a block was translated, and from what. Normally a small pill drawn by
+   * content/marks.css from the attribute. Where the block's layout would turn a pseudo-element into a
+   * separate flex/box item (line-clamped titles often are), a short text prefix is used instead.
+   * Returns the prefix to write in front of the block's first piece of text ('' for none).
+   */
+  function markUnit(unit, lang, changed) {
+    const block = unit.block && unit.block.nodeType === 1 && unit.block !== document.body && unit.block !== document.documentElement ? unit.block : null;
+    if (!block) return '';
+    if (marked.has(block)) {
+      block.removeAttribute(MARK);
+      marked.delete(block);
+    }
+    if (!changed || !lang || langBase(lang) === langBase(target) || !wantsMark(location.hostname)) return '';
+    const code = String(lang).toUpperCase();
+    if (/flex|box|grid/.test(getComputedStyle(block).display)) return code + ' \u00b7 ';
+    block.setAttribute(MARK, code);
+    marked.add(block);
+    return '';
+  }
+
+  function applyUnit(unit, segs, lang) {
     const items = unit.items;
     if (segs.length !== items.length || !unitCurrent(unit)) {
       setUnitState(unit, 'idle'); // stale or malformed; the page change will re-queue it
       return;
     }
+    const firstText = items.findIndex((it) => !it.keep && it.kind === 'text');
+    const changed = firstText >= 0 && items.some((it, i) => !it.keep && segs[i] !== it.core);
+    const prefix = items[0].kind === 'text' ? markUnit(unit, lang, changed) : '';
     let prev = null;
     let prevOut = '';
     items.forEach((it, i) => {
@@ -481,7 +518,8 @@
       let tr = it.keep ? it.core : segs[i];
       let lead = it.lead;
       if (prev && codec.needsJoinSpace(prev.orig, it.orig, prevOut, tr, target)) lead = ' ' + lead;
-      const value = tr === it.core && lead === it.lead ? it.orig : lead + tr + it.trail;
+      let value = tr === it.core && lead === it.lead ? it.orig : lead + tr + it.trail;
+      if (prefix && i === firstText) value = prefix + value;
       if (value !== cur) writeRaw(it, value);
       it.applied = value;
       it.state = 'done';
@@ -557,6 +595,8 @@
       // Put the original back, unless the page changed the text itself in the meantime.
       if (it.applied !== null && it.applied !== it.orig && isConnected(it) && readRaw(it) === it.applied) writeRaw(it, it.orig);
     }
+    for (const el of marked) el.removeAttribute(MARK);
+    marked.clear();
     all.clear();
     titleItem = null;
     stats.done = 0;
