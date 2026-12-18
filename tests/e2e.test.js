@@ -21,7 +21,7 @@ const codec = require('../lib/textcodec.js');
 const KEY = 'AIzaSy' + 'k'.repeat(33);
 const net = { log: [] };
 const res = (data, status = 200) => ({ ok: status < 300, status, json: async () => data, text: async () => (typeof data === 'string' ? data : JSON.stringify(data)) });
-const tag = (to, s) => s.replace(/^(\s*)([\s\S]*?)(\s*)$/, (m, a, b, c) => `${a}[${to}]${b}${c}`);
+const tag = (to, s) => s.replace(/^(\s*)([\s\S]*?)(\s*)$/, (m, a, b, c) => (b === 'Hello, World' ? `${a}hello world${c}` : `${a}[${to}]${b}${c}`)); // 'Hello, World' stands for an engine that only retouches case and punctuation
 async function mockFetch(url, init = {}) {
   url = String(url);
   net.log.push({ url, body: init.body });
@@ -43,7 +43,7 @@ async function mockFetch(url, init = {}) {
 }
 
 /* ------------------------------------------------------------------- the world */
-async function world({ html = '<body></body>', autoHost = null, storage = {}, tabActive = false, lang = 'ja' } = {}) {
+async function world({ html = '<body></body>', autoHost = null, storage = {}, tabActive = false, lang = 'ja', pageUrl = 'https://ja.example/' } = {}) {
   const navListeners = [];
   const cmdListeners = [];
   const menuClicks = [];
@@ -97,12 +97,12 @@ async function world({ html = '<body></body>', autoHost = null, storage = {}, ta
   };
 
   // content: jsdom page, scripts in manifest order
-  const dom = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://ja.example/' });
+  const dom = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true, url: pageUrl });
   const w = dom.window;
   w.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { Promise.resolve().then(() => this.cb([{ target: el, isIntersecting: true }])); } unobserve() {} disconnect() {} };
   w.browser = {
     runtime: {
-      sendMessage: (msg) => sendToBg(msg, { tab: { id: 1, url: 'https://ja.example/' } }),
+      sendMessage: (msg) => sendToBg(msg, { tab: { id: 1, url: pageUrl } }),
       onMessage: { addListener: (fn) => contentListeners.push(fn) },
       getURL: (p) => 'moz-extension://test/' + p,
     },
@@ -596,6 +596,99 @@ test('mark: where a pill would become a flex/box item, a text prefix is used and
   assert.strictEqual(x.$('p').textContent, 'JA \u00b7 [en]日本語の文');
   await x.sendToBg({ type: 'setTabState', tabId: 1, active: false });
   assert.strictEqual(x.$('p').textContent, '日本語の文');
+});
+
+
+/* ------------------------------------------ YouTube behaviour, stricter marks, kept elements */
+const YT = 'https://www.youtube.com/watch?v=abc';
+const ytOn = (youtube = {}, extra = {}) => ({ settings: { pagePrompt: false, alwaysSites: { 'youtube.com': '' }, ...extra, youtube: { enabled: true, markTitlesOnly: true, keepChannelNames: true, extraSkipSelectors: '', ...youtube } } });
+
+test('youtube.js: the selector to skip depends on host, master switch, channel toggle and the extra list', () => {
+  const { w } = { w: null };
+  const load = () => {
+    const ctx = vm.createContext({ window: {}, location: { hostname: 'www.youtube.com' }, browser: { storage: { onChanged: { addListener() {} } } } });
+    ctx.window = ctx;
+    vm.runInContext(read('content/youtube.js'), ctx);
+    return ctx.HC.youtube;
+  };
+  const Y = load();
+  const sel = (youtube, host = 'www.youtube.com') => Y.skipSelector({ youtube }, host);
+  assert.ok(/a\[href\^="\/@"\]/.test(sel({ enabled: true, keepChannelNames: true })));
+  assert.strictEqual(sel({ enabled: true, keepChannelNames: false }), '');
+  assert.strictEqual(sel({ enabled: false, keepChannelNames: true }), '');
+  assert.strictEqual(sel({ enabled: true, keepChannelNames: true }, 'example.com'), '');
+  assert.strictEqual(sel({ enabled: true, keepChannelNames: false, extraSkipSelectors: '.a\n\n  .b  \n#! a comment' }), '.a, .b');
+  void w;
+});
+
+test('kept elements: inline ones give context, block-level ones (and everything inside them) are left untouched', async () => {
+  const x = await world({ html: '<body><p id=p>これは<a class=keep id=k>固有名詞</a>です</p><div class=keep id=b><div id=inner>内側の文章</div></div><div id=other>別の文章</div></body>', storage: { settings: { pagePrompt: false } } });
+  x.w.HC.page.setSkipSelector('.keep');
+  await x.sendToBg({ type: 'setTabState', tabId: 1, active: true, target: 'en' });
+  await settle(700);
+  assert.strictEqual(x.$('k').textContent.trim(), '固有名詞'); // at most a joining space is added
+  assert.strictEqual(x.$('inner').textContent, '内側の文章');
+  assert.strictEqual(x.$('other').textContent, '[en]別の文章');
+  assert.ok(x.$('p').textContent.includes('[en]これは') && x.$('p').textContent.includes('固有名詞'));
+  x.w.HC.page.setSkipSelector('<<not a selector');
+  x.w.HC.page.setSkipSelector('');
+});
+
+test('youtube: titles are marked, the channel/view row is not (titles only), and turning it off marks nothing', async () => {
+  const html = '<body><h3><span id=t>日本語のタイトル</span></h3><div id=m>三日前</div></body>';
+  const a = await world({ html, pageUrl: YT, storage: ytOn() });
+  await settle(700);
+  assert.strictEqual(a.$('t').parentElement.getAttribute('data-hermeneus-from'), 'JA');
+  assert.strictEqual(a.$('m').hasAttribute('data-hermeneus-from'), false);
+  assert.strictEqual(a.$('m').textContent, '[en]三日前'); // still translated, just not marked
+  const b = await world({ html, pageUrl: YT, storage: ytOn({ markTitlesOnly: false }) });
+  await settle(700);
+  assert.strictEqual(b.$('m').getAttribute('data-hermeneus-from'), 'JA');
+  const c = await world({ html, pageUrl: YT, storage: ytOn({ enabled: false }) });
+  await settle(700);
+  assert.strictEqual(c.$('t').parentElement.hasAttribute('data-hermeneus-from'), false);
+  assert.strictEqual(c.$('t').textContent, '[en]日本語のタイトル');
+});
+
+test('youtube: channel names stay untouched; switching the toggle re-translates the open page', async () => {
+  const html = '<body><div><a id=c href="/@somechannel">日本語チャンネル</a></div><div id=v>動画の説明文</div></body>';
+  const x = await world({ html, pageUrl: YT, storage: ytOn() });
+  await settle(700);
+  assert.strictEqual(x.$('c').textContent, '日本語チャンネル');
+  assert.strictEqual(x.$('v').textContent, '[en]動画の説明文');
+  await saveSettings(x, { youtube: { enabled: true, markTitlesOnly: true, keepChannelNames: false, extraSkipSelectors: '' } });
+  await settle(700);
+  assert.strictEqual(x.$('c').textContent, '[en]日本語チャンネル');
+  await saveSettings(x, { youtube: { enabled: true, markTitlesOnly: true, keepChannelNames: true, extraSkipSelectors: '#v' } });
+  await settle(700);
+  assert.strictEqual(x.$('c').textContent, '日本語チャンネル');
+  assert.strictEqual(x.$('v').textContent, '動画の説明文');
+});
+
+test('mark: punctuation/case-only "translations" are ignored and the page keeps its own wording', async () => {
+  const x = await world({ html: '<body><p id=p>Hello, World</p></body>', storage: onSite({ sourceBadge: 'all' }) });
+  await settle(700);
+  assert.strictEqual(x.$('p').textContent, 'Hello, World');
+  assert.strictEqual(x.$('p').hasAttribute('data-hermeneus-from'), false);
+});
+
+test('mark: short text whose language is not confirmed is translated but not marked; long unconfirmed text is', async () => {
+  const x = await world({ html: '<body><p id=s>Äpfel essen</p><p id=l>Dies ist ein längerer deutscher Satz über Äpfel.</p></body>', storage: onSite({ sourceBadge: 'all' }) });
+  await settle(700);
+  assert.ok(x.$('s').textContent.startsWith('[en]'));
+  assert.strictEqual(x.$('s').hasAttribute('data-hermeneus-from'), false);
+  assert.strictEqual(x.$('l').getAttribute('data-hermeneus-from'), 'JA'); // the mock engine reports every text as Japanese
+});
+
+test('mark debugging: decisions are recorded only when asked, and appear under diagnostics', async () => {
+  const off = await world({ html: '<body><p id=p>日本語の文</p></body>', storage: onSite({ sourceBadge: 'all' }) });
+  await settle(700);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify((await off.sendToBg({ type: 'diagnostics' })).marks)), []);
+  const on = await world({ html: '<body><p id=p>日本語の文</p><p id=q>Äpfel essen</p></body>', storage: onSite({ sourceBadge: 'all', debugMarks: true }) });
+  await settle(700);
+  const marks = (await on.sendToBg({ type: 'diagnostics' })).marks;
+  assert.ok(marks.some((m) => /^marked JA/.test(m.decision) && m.orig === '日本語の文' && m.sure === true), JSON.stringify(marks));
+  assert.ok(marks.some((m) => /short text/.test(m.decision) && m.sure === false), JSON.stringify(marks));
 });
 
 

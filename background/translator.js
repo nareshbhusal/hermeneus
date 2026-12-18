@@ -156,6 +156,7 @@ function createTranslator(deps) {
         if (hit) {
           it.result = hit.segs;
           it.lang = hit.lang;
+          it.sure = !!hit.sure;
           it.cached = true;
         }
         items.set(key, it);
@@ -187,6 +188,7 @@ function createTranslator(deps) {
           } catch (_) {
             /* detection is optional */
           }
+          it.localLang = lang;
           if (!lang) return;
           if (baseLang(lang) === wanted) {
             it.result = it.segs.slice();
@@ -210,16 +212,22 @@ function createTranslator(deps) {
     let permanent = false;
     const results = [];
     const langs = [];
+    const sure = []; // did a second, local opinion agree with the engine's guess at the source language?
+    // The engine's guess is weak on short text. It counts as confirmed when Firefox's own detector,
+    // working only from the text, names the same language.
+    const confirmed = (it) => it.sure === true || (!!it.localLang && !!it.lang && baseLang(it.localLang) === baseLang(it.lang));
     plan.forEach((p, idx) => {
       if (!p.parts.length) {
         results.push([]);
         langs.push(null);
+        sure.push(false);
         return;
       }
       const bad = p.parts.find((it) => !it.result);
       if (bad) {
         results.push(null);
         langs.push(null);
+        sure.push(false);
         if (!error) {
           const e = bad.error || new Error('Translation failed');
           error = String(e.message || e);
@@ -233,16 +241,18 @@ function createTranslator(deps) {
         if (p.parts.some((it) => !it.skipped)) diag.skippedByFilter++;
         results.push(units[idx].map(codec.wireSegment));
         langs.push(p.parts[0].lang);
+        sure.push(false);
         return;
       }
       results.push(p.split ? [p.parts.map((it) => it.result[0]).join(joiner)] : p.parts[0].result.slice());
       langs.push(p.parts[0].lang);
+      sure.push(p.parts.every(confirmed));
     });
 
     for (const it of items.values()) {
-      if (it.result && !it.cached && !it.skipped) cache.set(it.key, { segs: it.result, lang: it.lang });
+      if (it.result && !it.cached && !it.skipped) cache.set(it.key, { segs: it.result, lang: it.lang, sure: confirmed(it) });
     }
-    return { results, langs, error, retryAt, permanent };
+    return { results, langs, sure, error, retryAt, permanent };
   }
 
   return { translateUnits, diagnostics: () => ({ ...diag }) };

@@ -43,11 +43,25 @@
   const KEEP_INLINE = new Set(['code', 'kbd', 'samp']);
   const HARD_SKIP = new Set(['script', 'style', 'noscript', 'template', 'head']);
   const SOFT_SKIP = new Set(['pre', 'textarea', 'iframe', 'canvas', 'object', 'embed']);
-  const NO_TRANSLATE = '[translate="no"], .notranslate';
-  const ANCESTOR_BLOCK =
-    NO_TRANSLATE +
-    ', pre, textarea, script, style, noscript, template, iframe, canvas, object, embed,' +
-    ' [contenteditable=""], [contenteditable="true"]';
+  const BASE_NO_TRANSLATE = '[translate="no"], .notranslate';
+  const BLOCKERS = ', pre, textarea, script, style, noscript, template, iframe, canvas, object, embed, [contenteditable=""], [contenteditable="true"]';
+  // Elements matching these are never translated. A site module can add to them (see content/youtube.js).
+  let NO_TRANSLATE = BASE_NO_TRANSLATE;
+  let ANCESTOR_BLOCK = NO_TRANSLATE + BLOCKERS;
+
+  /** Extra CSS selector for elements to leave alone; '' clears it. An invalid selector is ignored. */
+  function setSkipSelector(css) {
+    let extra = String(css || '').trim();
+    if (extra) {
+      try {
+        document.createDocumentFragment().querySelector(extra);
+      } catch (_) {
+        extra = '';
+      }
+    }
+    NO_TRANSLATE = extra ? BASE_NO_TRANSLATE + ', ' + extra : BASE_NO_TRANSLATE;
+    ANCESTOR_BLOCK = NO_TRANSLATE + BLOCKERS;
+  }
 
   /* ------------------------------------------------------------------ state */
 
@@ -190,13 +204,17 @@
       const tag = n.localName;
       if (HARD_SKIP.has(tag)) return;
       if (n.matches(NO_TRANSLATE)) {
-        // keep in place, but part of the sentence's context
+        // Left alone, but inline ones are still part of the sentence's context. A block-level one
+        // is its own line, so it ends the text before it and starts afresh after it.
+        const own = !isInlineEl(n);
+        if (own) flush();
         for (let c = n.firstChild; c; c = c.nextSibling) visit(c, true);
+        if (own) flush();
         return;
       }
-      trackAttrs(n);
+      if (!keep) trackAttrs(n);
       const sr = n.openOrClosedShadowRoot || n.shadowRoot;
-      if (sr) {
+      if (sr && !keep) {
         observeRoot(sr);
         if (descend) walkBlock(sr, out, true);
       }
@@ -211,7 +229,7 @@
       }
       if (tag === 'img' || tag === 'input') return; // no text of their own, do not break the line
       flush();
-      if (descend) walkBlock(n, out, true);
+      if (descend && !keep) walkBlock(n, out, true); // a block inside a kept element stays untouched
     };
     for (let c = block.firstChild; c; c = c.nextSibling) visit(c, false);
     flush();
@@ -454,8 +472,9 @@
           if (myGen !== gen) return;
           const results = (res && res.results) || [];
           const langs = (res && res.langs) || [];
+          const sure = (res && res.sure) || [];
           batch.forEach((unit, i) => {
-            if (Array.isArray(results[i])) applyUnit(unit, results[i], langs[i]);
+            if (Array.isArray(results[i])) applyUnit(unit, results[i], langs[i], !!sure[i]);
             else retryUnit(unit, res || {});
           });
         },
@@ -473,12 +492,32 @@
 
   const MARK = 'data-hermeneus-from';
   const VIDEO_SITE = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be)$/i;
+  // Where a video's title lives, in the old and the new YouTube layouts.
+  const TITLE_SELECTOR = 'h1, h2, h3, #video-title, #video-title-link, a[href*="/watch"], a[href*="/shorts/"]';
+  const MIN_LETTERS_UNCONFIRMED = 30; // below this the engine's language guess must be confirmed locally
   const marked = new Set(); // elements carrying the mark, so Show original can clear them
   const langBase = (l) => String(l || '').split('-')[0].toLowerCase();
+  const letters = (t) => (t.match(/\p{L}/gu) || []).length;
+  // Words, digits and nothing else: "Hello, World" and "hello world" are the same text.
+  const plain = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
-  function wantsMark(host) {
+  function youtubeSettings() {
+    return { enabled: true, markTitlesOnly: true, ...((HC.settings && HC.settings.youtube) || {}) };
+  }
+
+  /** Should this block get a mark, ignoring whether it was really translated? */
+  function markWanted(block) {
     const mode = (HC.settings && HC.settings.sourceBadge) || 'youtube';
-    return mode === 'all' || (mode === 'youtube' && VIDEO_SITE.test(host || ''));
+    if (mode === 'off') return false;
+    const video = VIDEO_SITE.test(location.hostname);
+    const yt = youtubeSettings();
+    if (video && yt.enabled) return mode === 'youtube' || mode === 'all' ? !yt.markTitlesOnly || !!block.closest(TITLE_SELECTOR) : false;
+    return mode === 'all';
+  }
+
+  function logMark(entry) {
+    if (!(HC.settings && HC.settings.debugMarks)) return;
+    browser.runtime.sendMessage({ type: 'markLog', entry: { host: location.hostname, ...entry } }).catch(() => {});
   }
 
   /**
@@ -486,31 +525,50 @@
    * content/marks.css from the attribute. Where the block's layout would turn a pseudo-element into a
    * separate flex/box item (line-clamped titles often are), a short text prefix is used instead.
    * Returns the prefix to write in front of the block's first piece of text ('' for none).
+   *
+   * A mark claims "this was foreign". It is only made when the text really changed (not just
+   * punctuation or case) and the source language is believable: confirmed by a second detector, or
+   * the text is long enough for the engine's own guess to be trusted.
    */
-  function markUnit(unit, lang, changed) {
+  function markUnit(unit, lang, material, sure, textLen, preview) {
     const block = unit.block && unit.block.nodeType === 1 && unit.block !== document.body && unit.block !== document.documentElement ? unit.block : null;
     if (!block) return '';
     if (marked.has(block)) {
       block.removeAttribute(MARK);
       marked.delete(block);
     }
-    if (!changed || !lang || langBase(lang) === langBase(target) || !wantsMark(location.hostname)) return '';
+    if (!lang || langBase(lang) === langBase(target)) return '';
+    const log = (decision) => logMark({ from: lang, sure, material, letters: textLen, decision, ...preview });
+    if (!markWanted(block)) return log('no mark: not wanted here (settings, or not a title)'), '';
+    if (!material) return log('no mark: only punctuation/case differs'), '';
+    if (!sure && textLen < MIN_LETTERS_UNCONFIRMED) return log('no mark: short text, language guess not confirmed'), '';
     const code = String(lang).toUpperCase();
+    log('marked ' + code);
     if (/flex|box|grid/.test(getComputedStyle(block).display)) return code + ' \u00b7 ';
     block.setAttribute(MARK, code);
     marked.add(block);
     return '';
   }
 
-  function applyUnit(unit, segs, lang) {
+  function applyUnit(unit, segs, lang, sure) {
     const items = unit.items;
     if (segs.length !== items.length || !unitCurrent(unit)) {
       setUnitState(unit, 'idle'); // stale or malformed; the page change will re-queue it
       return;
     }
     const firstText = items.findIndex((it) => !it.keep && it.kind === 'text');
-    const changed = firstText >= 0 && items.some((it, i) => !it.keep && segs[i] !== it.core);
-    const prefix = items[0].kind === 'text' ? markUnit(unit, lang, changed) : '';
+    // An engine that "translates" text already in the right language often only touches quotes, case or
+    // spacing. That is not a translation: keep the page's own wording.
+    const material = items.some((it, i) => !it.keep && plain(segs[i]) !== plain(it.core));
+    if (!material) segs = items.map((it) => it.core);
+    let prefix = '';
+    if (items[0].kind === 'text') {
+      const whole = items.filter((it) => !it.keep).map((it) => it.core).join(' ');
+      prefix = markUnit(unit, lang, material && firstText >= 0, sure, letters(whole), {
+        orig: whole.slice(0, 100),
+        out: segs.filter((_, i) => !items[i].keep).join(' ').slice(0, 100),
+      });
+    }
     let prev = null;
     let prevOut = '';
     items.forEach((it, i) => {
@@ -625,6 +683,7 @@
     start,
     stop,
     status,
+    setSkipSelector,
     get active() {
       return active;
     },

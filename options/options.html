@@ -45,7 +45,18 @@
         <option value="all">On every site</option>
         <option value="off">Never</option>
       </select>
-      <p class="hint">A small pill such as <code>JA</code> in front of the translated text (a video title, for example). Text that is not changed gets no mark.</p>
+      <p class="hint">A small pill such as <code>JA</code> in front of the translated text. Text that is not really changed gets no mark, and neither does short text whose language could not be confirmed.</p>
+    </section>
+
+    <section>
+      <h2>YouTube</h2>
+      <label class="row"><input type="checkbox" id="ytEnabled"> Use the YouTube-specific behaviour below (turn off if something breaks)</label>
+      <label class="row"><input type="checkbox" id="ytTitlesOnly"> Mark video titles only, not the channel and view-count rows</label>
+      <label class="row"><input type="checkbox" id="ytChannels"> Don't translate channel names</label>
+      <label for="ytExtra">Also never translate these elements <span class="hint">(CSS selectors, one per line)</span></label>
+      <textarea id="ytExtra" rows="3" spellcheck="false" placeholder="ytd-badge-supported-renderer"></textarea>
+      <p class="hint">The channel-name rules follow YouTube's current page structure, which changes now and then. If a channel name is still translated somewhere, add its selector here.</p>
+      <label class="row"><input type="checkbox" id="debugMarks"> Record why blocks were or were not marked (shown under Diagnostics, for troubleshooting)</label>
     </section>
 
     <section>

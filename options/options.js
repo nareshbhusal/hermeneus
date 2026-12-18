@@ -28,7 +28,7 @@ async function refreshCache() {
 async function refreshDiag() {
   const d = await browser.runtime.sendMessage({ type: 'diagnostics' });
   if (!d) return;
-  $('diag').textContent = [
+  const lines = [
     `engine:               ${d.engine}`,
     `Google widget key:    ${d.googleKey ? 'found' : 'not found (the plain fallback is used)'}`,
     `last path used:       ${d.lastPath || '-'}`,
@@ -39,7 +39,12 @@ async function refreshDiag() {
     `skipped (already in your language): ${d.skippedSameLanguage}`,
     `skipped by your language filter: ${d.skippedByFilter}`,
     `last error:           ${d.lastError || '-'}`,
-  ].join('\n');
+  ];
+  if (d.marks && d.marks.length) {
+    lines.push('', 'recent mark decisions (newest first):');
+    for (const m of d.marks) lines.push(`- ${m.host} [${m.from}${m.sure ? ', confirmed' : ''}, ${m.letters} letters] ${m.decision}\n    "${m.orig}" -> "${m.out}"`);
+  }
+  $('diag').textContent = lines.join('\n');
 }
 
 function fillLanguages(select, { blank } = {}) {
@@ -340,6 +345,12 @@ async function load() {
   $('hoverKey').value = settings.hoverKey;
   $('originalKey').value = settings.originalKey;
   $('sourceBadge').value = settings.sourceBadge;
+  const yt = { ...HSettings.DEFAULTS.youtube, ...(settings.youtube || {}) };
+  $('ytEnabled').checked = yt.enabled;
+  $('ytTitlesOnly').checked = yt.markTitlesOnly;
+  $('ytChannels').checked = yt.keepChannelNames;
+  $('ytExtra').value = yt.extraSkipSelectors;
+  $('debugMarks').checked = settings.debugMarks;
   renderFilters();
   $('dictionary').value = settings.dictionary;
   for (let i = 0; i < 3; i++) $('fav' + i).value = (settings.favorites || [])[i] || '';
@@ -378,6 +389,17 @@ async function init() {
       if (e.key === 'Enter') addRule(k);
     });
   }
+  const saveYoutube = () =>
+    persist({
+      youtube: {
+        enabled: $('ytEnabled').checked,
+        markTitlesOnly: $('ytTitlesOnly').checked,
+        keepChannelNames: $('ytChannels').checked,
+        extraSkipSelectors: $('ytExtra').value,
+      },
+    });
+  for (const id of ['ytEnabled', 'ytTitlesOnly', 'ytChannels', 'ytExtra']) $(id).addEventListener('change', saveYoutube);
+  $('debugMarks').addEventListener('change', () => persist({ debugMarks: $('debugMarks').checked }));
   $('filterSiteBtn').addEventListener('click', addFilterSite);
   $('filterSiteAdd').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') addFilterSite();

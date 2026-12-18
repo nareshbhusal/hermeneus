@@ -50,6 +50,7 @@
         "lib/languages.js",
         "content/pagetranslator.js",
         "content/ui.js",
+        "content/youtube.js",
         "content/selection.js",
         "content/hover.js",
         "content/infobar.js",

@@ -30,8 +30,13 @@ Needs Firefox 140 or newer.
   Keys are configurable. The page is not changed.
 - **Translated-from mark:** a small pill such as `JA` in front of a translated block, so in a mixed feed
   you can see which titles were translated and from what. On YouTube by default; choose every
-  site or never in the options. Where a pill would break the layout (line-clamped titles often use
+  site or never in the options. A mark is only made when the text really changed (not just punctuation or case) and the source language
+  is believable: a second, local detector agrees with the engine, or the text is long. Where a pill would break the layout (line-clamped titles often use
   such layouts), a short `JA · ` prefix is written into the text instead.
+- **YouTube** (all of it switchable under *YouTube* in the options): marks only video titles by
+  default, and leaves channel names untranslated. The channel-name rules follow YouTube's current
+  markup; an "also never translate these elements" box takes extra CSS selectors if a layout
+  slips through. A master switch turns all YouTube-specific behaviour off.
 - **Which languages to translate:** under *Which languages to translate*, either exclude languages
   ("don't translate Spanish") or list the only ones to translate. It can be set everywhere, and
   per site (a site entry replaces the global one). Text the local detector recognises is never

@@ -49,6 +49,9 @@ const translator = _deps.createTranslator({
   splitLong: _deps.engines.splitLong,
 });
 
+/* Why blocks were or were not marked (only filled while "debugMarks" is on). */
+const markLog = [];
+
 /* ------------------------------------------------------ settings (cached) */
 
 // A synchronous copy for decisions that must not wait (e.g. navigation events).
@@ -229,9 +232,14 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       return ready.then(() => ({ enabled: !!_deps.rules.matchHost(settingsNow.alwaysSites, msg.host) }));
     case 'setAuto':
       return changeRule({ kind: 'alwaysSite', host: msg.host, enabled: !!msg.enabled, target: msg.target });
+    case 'markLog':
+      markLog.push({ at: Date.now(), ...msg.entry });
+      if (markLog.length > 40) markLog.shift();
+      return Promise.resolve(true);
     case 'diagnostics':
       return getSettings().then((st) => ({
         ...translator.diagnostics(),
+        marks: markLog.slice().reverse(),
         engine: st.engine,
         googleKey: !!(_deps.engines.googleKey && _deps.engines.googleKey.value),
       }));
