@@ -29,7 +29,16 @@ const _deps =
 const scheduler = _deps.createScheduler({ concurrent: 3, gapMs: 80 });
 const cache = _deps.createCache({ storage: browser.storage.local, key: 'cache' });
 const getSettings = () => _deps.settingsLib.load(browser.storage.local);
+/** Local language detection (Firefox's built-in detector, no network). Null unless it is confident. */
+async function detectLocal(text) {
+  if (!browser.i18n || !browser.i18n.detectLanguage) return null;
+  const r = await browser.i18n.detectLanguage(text);
+  const top = r && r.isReliable && r.languages && r.languages[0];
+  return top && top.percentage >= 80 ? top.language : null;
+}
+
 const translator = _deps.createTranslator({
+  detect: detectLocal,
   engines: _deps.engines.ENGINES,
   scheduler,
   cache,

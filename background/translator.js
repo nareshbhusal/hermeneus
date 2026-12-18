@@ -15,10 +15,13 @@
 
 function createTranslator(deps) {
   const { engines, scheduler, cache, getSettings, codec, splitLong } = deps;
+  // Optional local language detection: detect(text) -> language code, or null when unsure.
+  const detect = deps.detect || null;
+  const baseLang = (l) => String(l || '').split('-')[0].toLowerCase();
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const MAX_ATTEMPTS = 3;
   // What actually happened, so problems with a live service are visible instead of silent.
-  const diag = { batches: 0, markerBatches: 0, plainFallbacks: 0, parseFailures: 0, singleRetries: 0, lastPath: '', lastError: '' };
+  const diag = { batches: 0, markerBatches: 0, plainFallbacks: 0, parseFailures: 0, singleRetries: 0, skippedSameLanguage: 0, lastPath: '', lastError: '' };
   const SPLIT_AT = 3000; // a single segment longer than this is split on sentences
 
   async function withRetry(fn) {
@@ -167,7 +170,29 @@ function createTranslator(deps) {
       return { parts: [want(segs)] };
     });
 
-    const todo = [...items.values()].filter((it) => !it.result);
+    let todo = [...items.values()].filter((it) => !it.result);
+    // Text that is already in the target language is not worth a network round trip. The check is
+    // local and only trusts a confident answer; anything unsure still goes to the engine.
+    if (detect && from === 'auto' && todo.length) {
+      const wanted = baseLang(to);
+      await Promise.all(
+        todo.map(async (it) => {
+          let lang = null;
+          try {
+            lang = await detect(it.segs.join(' '));
+          } catch (_) {
+            /* detection is optional */
+          }
+          if (lang && baseLang(lang) === wanted) {
+            it.result = it.segs.slice();
+            it.lang = lang;
+            it.skipped = true;
+            diag.skippedSameLanguage++;
+          }
+        })
+      );
+      todo = todo.filter((it) => !it.result);
+    }
     if (todo.length) await runItems(eng, todo, from, to, ctx);
 
     let error = null;
@@ -198,7 +223,7 @@ function createTranslator(deps) {
     });
 
     for (const it of items.values()) {
-      if (it.result && !it.cached) cache.set(it.key, { segs: it.result, lang: it.lang });
+      if (it.result && !it.cached && !it.skipped) cache.set(it.key, { segs: it.result, lang: it.lang });
     }
     return { results, langs, error, retryAt, permanent };
   }

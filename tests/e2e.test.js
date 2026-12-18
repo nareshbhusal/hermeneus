@@ -78,6 +78,8 @@ async function world({ html = '<body></body>', autoHost = null, storage = {}, ta
     runtime: { onMessage: { addListener: (fn) => bgListeners.push(fn) } },
     browserAction: { setBadgeText: async (o) => badge.push(o.text), setBadgeBackgroundColor: async () => {} },
     commands: { onCommand: { addListener: (fn) => cmdListeners.push(fn) } },
+    // Stand-in for Firefox's detector: confident about long ASCII (English) and about CJK, unsure otherwise.
+    i18n: { detectLanguage: async (t) => (/[\u3040-\u30ff\u4e00-\u9fff]/.test(t) ? { isReliable: true, languages: [{ language: 'ja', percentage: 95 }] } : t.length >= 20 && /^[\x00-\x7f]+$/.test(t) ? { isReliable: true, languages: [{ language: 'en', percentage: 99 }] } : { isReliable: false, languages: [] }) },
   };
   // background: classic scripts in one shared global scope, in manifest order, NO require/module
   const ctx = vm.createContext({
@@ -286,6 +288,20 @@ test('"always translate this site" works on a page detected as the target langua
   const x = await world({ html: '<body><p id=p>混在</p></body>', lang: 'en', storage: { settings: { alwaysSites: { 'ja.example': '' } } } });
   await settle(700);
   assert.strictEqual(x.$('p').textContent, '[en]混在');
+});
+
+test('text already in the target language is not sent to the engine; other text on the same page still is', async () => {
+  net.log = [];
+  const x = await world({ html: '<body><p id=a>This sentence is already in English.</p><p id=b>日本語の文</p><p id=c>Hi</p></body>', storage: { settings: { alwaysSites: { 'ja.example': '' } } } });
+  await settle(700);
+  const sentText = net.log.filter((l) => l.url.includes('translateHtml')).map((l) => l.body).join(' ');
+  assert.ok(!sentText.includes('already in English'), 'English text was sent');
+  assert.ok(sentText.includes('日本語の文'));
+  assert.ok(sentText.includes('Hi'), 'short text the detector is unsure about still goes to the engine');
+  assert.strictEqual(x.$('a').textContent, 'This sentence is already in English.');
+  assert.strictEqual(x.$('b').textContent, '[en]日本語の文');
+  const d = await x.sendToBg({ type: 'diagnostics' });
+  assert.strictEqual(d.skippedSameLanguage, 1);
 });
 
 test('old "autoSites" storage is migrated into the always-translate rules', async () => {

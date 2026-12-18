@@ -19,7 +19,7 @@ Needs Firefox 140 or newer.
 
 - **Toolbar button:** language, engine, **Translate page** / **Show original**, favourite-language buttons,
   "Always translate this site", "Never offer to translate this site".
-- **Mixed-language sites** (YouTube feeds, for example): tick "Always translate this site". It applies whatever language the page is detected as; text already in your language comes back unchanged.
+- **Mixed-language sites** (YouTube feeds, for example): tick "Always translate this site". It applies whatever language the page is detected as. Text that Firefox's built-in detector is confident is already in your language is skipped locally and never sent to the engine; short or uncertain text is still sent.
 - **Pages in another language:** a small card in the top-right corner asks once. *More…* saves an
   always/never rule for the site or the language. Switch it off under *Pages* in the options.
 - **Selected text:** a small button appears next to a selection (or it translates at once, or does

@@ -36,6 +36,7 @@ async function refreshDiag() {
     `  with intact markers ${d.markerBatches}`,
     `marker failures:      ${d.parseFailures}  (blocks retried piece by piece: ${d.singleRetries})`,
     `plain fallbacks:      ${d.plainFallbacks}`,
+    `skipped (already in your language): ${d.skippedSameLanguage}`,
     `last error:           ${d.lastError || '-'}`,
   ].join('\n');
 }
