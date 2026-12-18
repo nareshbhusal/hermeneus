@@ -221,6 +221,10 @@ test('rules: sites, languages, subdomains and precedence', () => {
   assert.strictEqual(d('a.com', 'fr').action, 'none');
   assert.strictEqual(d('a.com', 'en-GB').action, 'none');
   assert.strictEqual(d('a.com', 'und').action, 'none');
+  // an "always" site applies even when the page is detected as the target language, or undetermined
+  assert.deepStrictEqual(d('ja.example', 'en'), { action: 'translate', target: 'de' });
+  assert.deepStrictEqual(d('ja.example', 'und'), { action: 'translate', target: 'de' });
+  assert.strictEqual(d('bad.com', 'en').action, 'none');
   assert.strictEqual(R.decide({ settings: { ...s, pagePrompt: false }, host: 'a.com', lang: 'ja', target: 'en' }).action, 'none');
 });
 
@@ -276,6 +280,12 @@ test('card "More…" saves a rule and, for always-rules, translates at once', as
   await settle();
   assert.deepStrictEqual(y.store.settings.neverSites, ['ja.example']);
   assert.strictEqual(y.$('p').textContent, '言語');
+});
+
+test('"always translate this site" works on a page detected as the target language (mixed-language sites)', async () => {
+  const x = await world({ html: '<body><p id=p>混在</p></body>', lang: 'en', storage: { settings: { alwaysSites: { 'ja.example': '' } } } });
+  await settle(700);
+  assert.strictEqual(x.$('p').textContent, '[en]混在');
 });
 
 test('old "autoSites" storage is migrated into the always-translate rules', async () => {
