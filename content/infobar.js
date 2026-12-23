@@ -14,7 +14,6 @@
 
   function show({ lang, target }) {
     close();
-    const root = ui.ensureHost();
     const from = HC.languageName(lang);
     const to = HC.languageName(target);
     const host = location.hostname;
@@ -53,7 +52,7 @@
     });
     actions.appendChild(more);
     card.appendChild(actions);
-    root.appendChild(card);
+    ui.mount(card);
   }
 
   HC.infobar = { show, close };

@@ -17,8 +17,19 @@
 
   /* -------------------------------------------------------- reading a selection */
 
-  function textFieldOf(node) {
-    const a = document.activeElement;
+  /** The focused element, looking through shadow roots (Reddit and others keep their inputs inside them). */
+  function focusedElement() {
+    let a = document.activeElement;
+    for (let i = 0; a && i < 10; i++) {
+      const sr = a.openOrClosedShadowRoot || a.shadowRoot;
+      if (!sr || !sr.activeElement) break;
+      a = sr.activeElement;
+    }
+    return a;
+  }
+
+  function textFieldOf() {
+    const a = focusedElement();
     if (a && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && /^(text|search|url|email|tel|)$/i.test(a.type)))) return a;
     return null;
   }
@@ -29,7 +40,7 @@
     if (field && field.selectionStart != null && field.selectionEnd > field.selectionStart) {
       const text = field.value.slice(field.selectionStart, field.selectionEnd);
       const r = field.getBoundingClientRect();
-      return { text, rect: r, field, start: field.selectionStart, end: field.selectionEnd };
+      return { text, rect: r, anchor: field, field, start: field.selectionStart, end: field.selectionEnd };
     }
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
@@ -45,7 +56,7 @@
         break;
       }
     }
-    return { text, rect, range: range.cloneRange(), editable };
+    return { text, rect, anchor: range.commonAncestorContainer, range: range.cloneRange(), editable };
   }
 
   /* ------------------------------------------------------------------- the UI */
@@ -68,8 +79,9 @@
 
   function showBubble(info) {
     closeAll();
-    const root = ui.ensureHost();
-    bubble = ui.el('div', 'h-pos');
+    shownText = info.text;
+    shownAt = Date.now();
+        bubble = ui.el('div', 'h-pos');
     const b = ui.el('button', 'h-bubble', '文');
     b.type = 'button';
     b.title = 'Translate selection';
@@ -77,15 +89,16 @@
     b.addEventListener('mousedown', (e) => e.preventDefault());
     b.addEventListener('click', () => openPanel(info));
     bubble.appendChild(b);
-    root.appendChild(bubble);
+    ui.mount(bubble, info.anchor);
     const r = info.rect;
     ui.place(bubble, { left: r.right + 4, top: r.top, bottom: r.bottom }, true);
   }
 
   function openPanel(info) {
     closeAll();
-    const root = ui.ensureHost();
-    const mine = ++seq;
+    shownText = info.text;
+    shownAt = Date.now();
+        const mine = ++seq;
     let target = HC.targetLanguage();
     let result = '';
 
@@ -124,12 +137,12 @@
       actions.appendChild(replace);
     }
     panel.append(head, body, actions);
-    root.appendChild(panel);
+    ui.mount(panel, info.anchor);
     ui.place(panel, info.rect, true);
 
     async function run() {
       const id = ++seq;
-      body.className = 'h-body h-wait';
+      ui.setClass(body, 'h-body h-wait');
       body.textContent = 'Translating…';
       copy.disabled = true;
       if (replace) replace.disabled = true;
@@ -137,13 +150,13 @@
         const text = await ui.translateText(info.text.slice(0, MAX_CHARS), target);
         if (id !== seq || !panel) return;
         result = text;
-        body.className = 'h-body';
+        ui.setClass(body, 'h-body');
         body.textContent = text;
         copy.disabled = false;
         if (replace) replace.disabled = false;
       } catch (e) {
         if (id !== seq || !panel) return;
-        body.className = 'h-body h-err';
+        ui.setClass(body, 'h-body h-err');
         body.textContent = String((e && e.message) || e);
       }
       ui.place(panel, info.rect, true);
@@ -171,34 +184,64 @@
 
   /* ------------------------------------------------------------------ triggers */
 
-  document.addEventListener(
-    'mouseup',
-    (e) => {
-      if (ui.eventIsOurs(e)) return;
-      const mode = HC.settings.selection;
-      if (mode === 'off') return;
-      // Let the browser finish updating the selection first.
-      setTimeout(() => {
-        const info = readSelection();
-        if (!info || !info.text.trim()) {
-          closeBubble();
-          return;
-        }
-        if (mode === 'auto') openPanel(info);
-        else showBubble(info);
-      }, 10);
-    },
-    true
-  );
+  let pressed = false; // a mouse button is down: the selection is still being made
+  let shownText = ''; // the selection the bubble or panel is currently for
+  let shownAt = 0;
+  let quickTimer = 0; // after mouseup
+  let settleTimer = 0; // after the selection stops changing
+
+  function check() {
+    const mode = HC.settings.selection;
+    if (mode === 'off') return;
+    const info = readSelection();
+    if (!info || !info.text.trim()) {
+      shownText = '';
+      closeBubble();
+      return;
+    }
+    if (info.text === shownText && (bubble || panel)) return; // already showing for this selection
+    if (mode === 'auto') openPanel(info);
+    else showBubble(info);
+  }
+
+  const soon = () => {
+    clearTimeout(quickTimer);
+    quickTimer = setTimeout(check, 10);
+  };
+  const settled = (ms) => {
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(check, ms);
+  };
 
   document.addEventListener(
     'mousedown',
     (e) => {
       if (ui.eventIsOurs(e)) return;
+      pressed = true;
+      shownText = '';
       closeAll();
     },
     true
   );
+
+  document.addEventListener(
+    'mouseup',
+    (e) => {
+      pressed = false;
+      if (ui.eventIsOurs(e)) return;
+      soon(); // let the browser finish updating the selection first
+    },
+    true
+  );
+
+  // Selecting without the mouse (keyboard, touch), and pages that swallow mouse events, still end in a
+  // selection change. Wait until the selection has stopped moving.
+  document.addEventListener('selectionchange', () => {
+    if (!pressed) settled(350);
+  });
+  document.addEventListener('keyup', (e) => {
+    if (e.shiftKey || /^(Arrow|Home$|End$|Page)/.test(e.key)) settled(250);
+  }, true);
 
   document.addEventListener(
     'keydown',
@@ -207,7 +250,14 @@
     },
     true
   );
-  window.addEventListener('scroll', closeBubble, true);
+  // Pages scroll for their own reasons right after a click (sticky headers, lazy lists): ignore those.
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (Date.now() - shownAt > 400) closeBubble();
+    },
+    true
+  );
 
   browser.runtime.onMessage.addListener((msg) => {
     if (!msg || msg.type !== 'translateSelection') return undefined;

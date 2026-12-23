@@ -498,9 +498,9 @@ test('backup: settings round-trip through the options page sanitiser; unknown or
   assert.strictEqual(ctx.sanitizeBackup({ settings: {} }), null);
 });
 
-test('manifest: web-accessible stylesheet and content css exist, commands and permissions declared', () => {
+test('manifest: content css exists, commands and permissions declared', () => {
   assert.ok(manifest.content_scripts[0].css.every((f) => fs.existsSync(path.join(root, f))));
-  assert.ok(manifest.web_accessible_resources.every((f) => fs.existsSync(path.join(root, f))));
+  assert.strictEqual(manifest.web_accessible_resources, undefined); // the in-page UI needs no stylesheet from the extension
   assert.ok(manifest.permissions.includes('contextMenus'));
   for (const c of ['toggle-translation', 'translate-selection', 'translate-favorite-1', 'swap-engine']) assert.ok(manifest.commands[c], c);
 });
@@ -689,6 +689,87 @@ test('mark debugging: decisions are recorded only when asked, and appear under d
   const marks = (await on.sendToBg({ type: 'diagnostics' })).marks;
   assert.ok(marks.some((m) => /^marked JA/.test(m.decision) && m.orig === '日本語の文' && m.sure === true), JSON.stringify(marks));
   assert.ok(marks.some((m) => /short text/.test(m.decision) && m.sure === false), JSON.stringify(marks));
+});
+
+
+/* ------------------------------------------------ selection button on strict-CSP, shadow-DOM pages */
+const selectAll = (x, el) => {
+  const range = x.doc.createRange();
+  range.selectNodeContents(el);
+  range.getClientRects = () => [{ left: 10, right: 100, top: 10, bottom: 30 }];
+  x.w.getSelection().removeAllRanges();
+  x.w.getSelection().addRange(range);
+};
+
+test('selection button: styled inline (no stylesheet needed), so it is positioned and visible even if the page blocks extension styles', async () => {
+  const x = await world({ html: '<body><p id=p>選択する文</p></body>', storage: { settings: { pagePrompt: false } } });
+  await settle(100);
+  selectAll(x, x.$('p'));
+  x.doc.dispatchEvent(new x.w.MouseEvent('mouseup', { bubbles: true }));
+  await settle(150);
+  const shadow = x.doc.querySelector('hermeneus-ui').shadowRoot;
+  assert.strictEqual(shadow.querySelector('link, style'), null, 'no stylesheet of any kind');
+  const holder = shadow.querySelector('.h-bubble').parentElement;
+  assert.strictEqual(holder.style.position, 'fixed');
+  assert.ok(Number(holder.style.zIndex) > 1000000);
+  assert.ok(holder.style.left.endsWith('px') && holder.style.top.endsWith('px'));
+  shadow.querySelector('.h-bubble').click();
+  await settle();
+  const panel = shadow.querySelector('.h-panel');
+  assert.strictEqual(panel.style.position, 'fixed');
+  assert.ok(panel.style.background, 'panel has its own background');
+  assert.strictEqual(shadow.querySelector('.h-body').textContent, '[en]選択する文');
+});
+
+test('selection button: appears from a selection change alone when the page swallows mouse events', async () => {
+  const x = await world({ html: '<body><p id=p>マウス無し</p></body>', storage: { settings: { pagePrompt: false } } });
+  await settle(100);
+  selectAll(x, x.$('p'));
+  x.doc.dispatchEvent(new x.w.Event('selectionchange'));
+  await settle(600);
+  assert.ok(x.doc.querySelector('hermeneus-ui').shadowRoot.querySelector('.h-bubble'));
+  // while the mouse button is down the selection is still being dragged: no button yet
+  const y = await world({ html: '<body><p id=p>ドラッグ中</p></body>', storage: { settings: { pagePrompt: false } } });
+  await settle(100);
+  y.doc.dispatchEvent(new y.w.MouseEvent('mousedown', { bubbles: true }));
+  selectAll(y, y.$('p'));
+  y.doc.dispatchEvent(new y.w.Event('selectionchange'));
+  await settle(600);
+  assert.strictEqual(y.doc.querySelector('hermeneus-ui'), null);
+});
+
+test('selection button: not re-created for the same selection, and not closed by a scroll right after it appears', async () => {
+  const x = await world({ html: '<body><p id=p>安定した表示</p></body>', storage: { settings: { pagePrompt: false } } });
+  await settle(100);
+  selectAll(x, x.$('p'));
+  x.doc.dispatchEvent(new x.w.MouseEvent('mouseup', { bubbles: true }));
+  await settle(150);
+  const shadow = x.doc.querySelector('hermeneus-ui').shadowRoot;
+  const first = shadow.querySelector('.h-bubble');
+  x.w.dispatchEvent(new x.w.Event('scroll'));
+  assert.ok(shadow.querySelector('.h-bubble') === first, 'an early scroll does not dismiss it');
+  x.doc.dispatchEvent(new x.w.Event('selectionchange'));
+  await settle(500);
+  assert.strictEqual(shadow.querySelector('.h-bubble'), first, 'same button, not rebuilt');
+  x.w.dispatchEvent(new x.w.Event('scroll'));
+  assert.strictEqual(shadow.querySelector('.h-bubble'), null, 'a later scroll does');
+});
+
+test('replace works for a text field that lives inside a shadow root', async () => {
+  const x = await world({ html: '<body><div id=h></div></body>', storage: { settings: { pagePrompt: false } } });
+  await settle(100);
+  const sr = x.$('h').attachShadow({ mode: 'open' });
+  sr.innerHTML = '<textarea id=t>シャドウ内</textarea>';
+  const t = sr.getElementById('t');
+  t.focus();
+  t.setSelectionRange(0, t.value.length);
+  x.contentListeners.forEach((l) => l({ type: 'translateSelection' }));
+  await settle();
+  const ui = x.doc.querySelector('hermeneus-ui').shadowRoot;
+  const replace = [...ui.querySelectorAll('.h-btn')].find((b) => /Replace/.test(b.textContent));
+  assert.ok(replace, 'replace offered');
+  replace.click();
+  assert.strictEqual(t.value, '[en]シャドウ内');
 });
 
 

@@ -32,6 +32,64 @@
     return m ? m[1] : hit[1];
   };
 
+  /* ----------------------------------------------------------------- styling */
+
+  /*
+   * Everything is styled through the element's style object (CSSOM), not a stylesheet. Pages with a strict
+   * Content-Security-Policy can refuse an extension's <link>/<style> in Firefox, and without styles the
+   * button would sit unpositioned at the bottom of the page where nobody sees it. CSSOM property
+   * assignments are not subject to that policy.
+   */
+  const dark = () => !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+
+  function palette() {
+    return dark()
+      ? { bg: '#26262b', fg: '#ececf0', muted: '#a0a0aa', line: '#3d3d45', accent: '#6b9bff', accentFg: '#101018', shadow: '0 6px 24px rgba(0,0,0,.6)' }
+      : { bg: '#ffffff', fg: '#1b1b1f', muted: '#66666e', line: '#d9d9e0', accent: '#2f6fed', accentFg: '#ffffff', shadow: '0 6px 24px rgba(0,0,0,.22)' };
+  }
+
+  function styleTable(p) {
+    const box = { background: p.bg, color: p.fg, border: `1px solid ${p.line}`, borderRadius: '10px', boxShadow: p.shadow };
+    return {
+      'h-root': { font: '13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif', color: p.fg },
+      // inset/margin/border/padding/background undo the browser's default popover box
+      'h-pos': { position: 'fixed', zIndex: '2147483647', inset: 'auto', margin: '0', border: '0', padding: '0', background: 'transparent', overflow: 'visible', color: p.fg },
+      'h-bubble': { width: '30px', height: '30px', borderRadius: '50%', border: `1px solid ${p.line}`, background: p.bg, color: p.accent, boxShadow: p.shadow, cursor: 'pointer', font: '700 14px/1 system-ui, sans-serif', padding: '0', display: 'flex', alignItems: 'center', justifyContent: 'center' },
+      'h-panel': { ...box, width: 'min(380px, calc(100vw - 16px))', padding: '10px 12px 12px' },
+      'h-tip': { ...box, maxWidth: 'min(420px, calc(100vw - 16px))', padding: '7px 10px', fontSize: '14px', whiteSpace: 'pre-wrap', wordBreak: 'break-word', pointerEvents: 'none' },
+      'h-card': { ...box, top: '12px', right: '12px', width: 'min(340px, calc(100vw - 24px))', padding: '12px' },
+      'h-head': { display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px', color: p.muted, fontSize: '12px' },
+      'h-grow': { flex: '1', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+      'h-hsel': { maxWidth: '150px' },
+      'h-x': { background: 'none', border: '0', color: p.muted, fontSize: '18px', lineHeight: '1', cursor: 'pointer', padding: '0 2px' },
+      'h-body': { maxHeight: '40vh', overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: '14px' },
+      'h-wait': { color: p.muted },
+      'h-err': { color: '#c0392b' },
+      'h-actions': { display: 'flex', gap: '6px', marginTop: '10px', flexWrap: 'wrap' },
+      'h-btn': { border: `1px solid ${p.line}`, background: p.bg, color: p.fg, borderRadius: '6px', padding: '4px 10px', font: 'inherit', cursor: 'pointer' },
+      'h-primary': { background: p.accent, borderColor: p.accent, color: p.accentFg },
+      'h-label': { display: 'block', color: p.muted, fontSize: '11px', marginBottom: '2px', textTransform: 'uppercase', letterSpacing: '.04em' },
+      'tag:select': { font: 'inherit', background: p.bg, color: p.fg, border: `1px solid ${p.line}`, borderRadius: '6px', padding: '3px 6px', maxWidth: '100%' },
+      'tag:p': { margin: '0 0 10px', fontSize: '14px' },
+    };
+  }
+
+  /** Apply the inline styles that go with an element's tag and classes. */
+  function style(e) {
+    const table = styleTable(palette());
+    const parts = ['tag:' + e.localName].concat(String(e.className || '').split(/\s+/));
+    e.style.boxSizing = 'border-box';
+    for (const k of parts) if (table[k]) Object.assign(e.style, table[k]);
+    return e;
+  }
+
+  /** Change an element's classes and restyle it from scratch (inline styles of the old classes go away). */
+  function setClass(e, cls) {
+    e.removeAttribute('style');
+    e.className = cls;
+    return style(e);
+  }
+
   /* ------------------------------------------------------------------- host */
 
   let host = null;
@@ -42,15 +100,51 @@
     host = document.createElement('hermeneus-ui');
     host.setAttribute('translate', 'no');
     host.className = 'notranslate';
+    host.style.setProperty('all', 'initial', 'important');
     const shadow = host.attachShadow({ mode: 'open' });
-    const link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.href = browser.runtime.getURL('content/ui.css');
-    rootEl = document.createElement('div');
-    rootEl.className = 'h-root';
-    shadow.append(link, rootEl);
+    rootEl = style(Object.assign(document.createElement('div'), { className: 'h-root' }));
+    shadow.append(rootEl);
     (document.documentElement || document).appendChild(host);
     return rootEl;
+  }
+
+  /** The open modal dialog around a node, if any (looking out through shadow roots). */
+  function modalAround(node) {
+    for (let n = node; n; n = n.parentNode || n.host) {
+      if (n.localName === 'dialog' && n.open) {
+        try {
+          if (n.matches(':modal')) return n;
+        } catch (_) {
+          return null;
+        }
+      }
+    }
+    return null;
+  }
+
+  /*
+   * Show a positioned element of ours so the page's design cannot hide it:
+   *  - as a manual popover it goes in the browser's top layer, above every z-index and unaffected by
+   *    transforms, clipping or stacking contexts on the page;
+   *  - a modal <dialog> makes everything outside it unclickable, so for text inside one we live inside it.
+   * Where popovers are unavailable the fixed position and maximum z-index still apply.
+   */
+  function mount(node, anchor) {
+    const root = ensureHost();
+    const home = modalAround(anchor) || document.documentElement;
+    if (host.parentNode !== home) home.appendChild(host);
+    root.appendChild(node);
+    // Moving the host closes popovers, so (re)open every one of ours, newest last.
+    for (const child of root.children) {
+      if (!child.showPopover) continue;
+      child.setAttribute('popover', 'manual');
+      try {
+        if (!child.matches(':popover-open')) child.showPopover();
+      } catch (_) {
+        child.removeAttribute('popover'); // stay a plain fixed element rather than disappear
+      }
+    }
+    return node;
   }
 
   /** True for events that came from inside our own UI. */
@@ -61,6 +155,21 @@
     const e = document.createElement(tag);
     if (cls) e.className = cls;
     if (text != null) e.textContent = text;
+    style(e);
+    if (/\bh-(bubble|btn)\b/.test(cls || '')) {
+      // :hover without a stylesheet
+      const hover = (on) => {
+        const p = palette();
+        if (e.classList.contains('h-primary')) return;
+        e.style.borderColor = on ? p.accent : e.classList.contains('h-bubble') ? p.line : p.line;
+        if (e.classList.contains('h-bubble')) {
+          e.style.background = on ? p.accent : p.bg;
+          e.style.color = on ? p.accentFg : p.accent;
+        }
+      };
+      e.addEventListener('mouseenter', () => hover(true));
+      e.addEventListener('mouseleave', () => hover(false));
+    }
     return e;
   }
 
@@ -88,7 +197,7 @@
   }
 
   function languageSelect(value, onChange) {
-    const s = el('select');
+    const s = el('select', 'h-hsel');
     for (const [code, name] of HLanguages.LANGUAGES) {
       const o = el('option', '', name);
       o.value = code;
@@ -118,5 +227,5 @@
     return out.map((t, i) => (t === null ? parts[i] : t)).join('\n');
   }
 
-  HC.ui = { ensureHost, isOurs, eventIsOurs, el, button, place, languageSelect, translateText, hostElement: () => host };
+  HC.ui = { ensureHost, mount, isOurs, eventIsOurs, el, button, place, languageSelect, translateText, setClass, hostElement: () => host };
 })();

@@ -18,6 +18,7 @@
   let tip = null;
   let heldKey = null;
   let lastTarget = null;
+  let lastAnchor = null; // the element being pointed at (decides where the tooltip is mounted)
   let seq = 0;
   let moveTimer = 0;
 
@@ -106,12 +107,11 @@
   }
 
   function show(label, text) {
-    const root = ui.ensureHost();
     if (tip) tip.remove();
     tip = ui.el('div', 'h-pos h-tip');
     tip.appendChild(ui.el('span', 'h-label', label));
     tip.appendChild(document.createTextNode(text));
-    root.appendChild(tip);
+    ui.mount(tip, lastAnchor);
     ui.place(tip, { left: mouse.x + 12, top: mouse.y, bottom: mouse.y + 18 }, true);
     shownAt = { x: mouse.x, y: mouse.y };
   }
@@ -130,6 +130,7 @@
     if (!pick) return;
     if (lastTarget && lastTarget.key === pick.key && lastTarget.a === pick.a && lastTarget.original === original && tip) return;
     lastTarget = { key: pick.key, a: pick.a, original };
+    lastAnchor = pick.key;
     const mine = ++seq;
     if (original) {
       show('Original', pick.original);
